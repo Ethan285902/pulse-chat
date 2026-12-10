@@ -1,0 +1,6 @@
+# Pulse local data — your accounts & messages live here. Back this up, don't commit it.
+data.json
+data.json.tmp
+__pycache__/
+*.pyc
+.DS_Store

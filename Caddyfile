@@ -1,0 +1,18 @@
+# Caddy reverse proxy for Pulse on a VPS.
+# Replace chat.example.com with your real domain, and make sure a DNS
+# "A" record for that domain points at this server's public IP first —
+# Caddy will then obtain and renew a free HTTPS certificate automatically.
+
+chat.example.com {
+	encode gzip
+
+	reverse_proxy pulse:8080 {
+		# Flush Server-Sent Events immediately so realtime messages
+		# are never buffered/delayed by the proxy.
+		flush_interval -1
+	}
+
+	log {
+		output stdout
+	}
+}

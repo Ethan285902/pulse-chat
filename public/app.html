@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pulse</title>
+<meta name="description" content="Pulse messaging — chats that follow you across phone, tablet and desktop.">
+<meta name="theme-color" content="#111827">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Pulse">
+<link rel="stylesheet" href="/css/styles.css">
+<link rel="stylesheet" href="/css/app.css">
+<script>try{var t=localStorage.getItem('pulse_theme');if(t)document.documentElement.dataset.theme=t;else if(matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.dataset.theme='dark';}catch(e){}</script>
+</head>
+<body>
+
+<!-- ===================== AUTH ===================== -->
+<div class="auth-wrap" id="authView" hidden>
+  <div class="auth-card">
+    <span class="logo"><span class="logo-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>Pulse</span>
+    <h1 id="authTitle">Welcome back</h1>
+    <p class="sub" id="authSub">Log in to pick up your conversations on any device.</p>
+    <div class="auth-tabs" role="tablist">
+      <button type="button" id="tabLogin" class="active">Log in</button>
+      <button type="button" id="tabRegister">Create account</button>
+    </div>
+    <div class="form-error" id="authError" hidden></div>
+    <form id="authForm" autocomplete="on">
+      <div class="field" id="nameField" hidden>
+        <label for="authName">Display name</label>
+        <input id="authName" type="text" placeholder="e.g. Alex Morgan" maxlength="60" autocomplete="name">
+      </div>
+      <div class="field">
+        <label for="authUsername">Username</label>
+        <input id="authUsername" type="text" placeholder="e.g. alex_01" maxlength="24" autocomplete="username" required>
+      </div>
+      <div class="field">
+        <label for="authPassword">Password</label>
+        <input id="authPassword" type="password" placeholder="At least 6 characters" autocomplete="current-password" required>
+      </div>
+      <button class="btn btn-primary" id="authSubmit" type="submit" style="width:100%">Log in</button>
+    </form>
+    <button class="btn btn-ghost auth-demo" id="demoBtn" type="button">Try the demo account</button>
+    <div class="server-status"><span class="dot" id="serverDot"></span><span id="serverStatusText">Connecting to server…</span></div>
+    <p class="hint" style="text-align:center;margin-top:1rem">New here? Create an account, then share your Pulse link with friends so they can join you.</p>
+    <p style="text-align:center;margin:.4rem 0 0"><a href="/" style="font-size:.9rem">Back to the Pulse website</a></p>
+  </div>
+</div>
+
+<!-- ===================== APP ===================== -->
+<div class="app-shell" id="appView" hidden>
+  <div class="offline-banner" id="offlineBanner" hidden>Offline demo mode — chats are saved on this device only. Run <b>python3 server.py</b> for multi-device sync. <a href="/" style="color:#fff;text-decoration:underline">How it works</a></div>
+  <div class="app-main">
+
+    <aside class="sidebar" id="sidebar">
+      <div class="side-head">
+        <span class="logo"><span class="logo-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span><span>Pulse</span></span>
+        <button class="icon-btn" id="themeBtn" type="button" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
+        <button class="icon-btn" id="installBtnSide" type="button" title="Install app" aria-label="Install app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
+        <button class="my-avatar-btn" id="myProfileBtn" type="button" title="Your profile and settings" aria-label="Your profile"><span class="avatar small" id="myAvatar">?</span></button>
+      </div>
+      <div class="side-search">
+        <label class="search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="convSearch" type="search" placeholder="Search chats" aria-label="Search chats"></label>
+      </div>
+      <div class="side-actions">
+        <button class="btn btn-primary" id="newChatBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>New chat</button>
+        <button class="btn btn-ghost" id="inviteBtn" type="button" title="Copy an invite link for friends"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg>Invite</button>
+      </div>
+      <div class="conv-list" id="convList" role="list"></div>
+      <div class="side-foot">
+        <span class="avatar small" id="footAvatar">?</span>
+        <div class="who"><b id="footName">…</b><span id="footUsername">@…</span></div>
+        <button class="icon-btn" id="logoutBtn" type="button" title="Log out" aria-label="Log out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>
+      </div>
+    </aside>
+
+    <main class="chat-pane" id="chatPane">
+      <div class="empty-chat" id="emptyState">
+        <span class="logo-mark" style="width:52px;height:52px;border-radius:14px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:26px;height:26px"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
+        <h2>Select a conversation</h2>
+        <p>Choose a chat on the left, or start a new one.<br>To chat with someone new, tap <b>New chat</b> — and share the <b>Invite</b> link so they can create an account.</p>
+        <button class="btn btn-primary" id="emptyNewChatBtn" type="button">Start a new chat</button>
+      </div>
+
+      <div id="chatView" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+        <div class="chat-head">
+          <button class="icon-btn back-btn" id="backBtn" type="button" aria-label="Back to chats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+          <button class="who" id="chatWhoBtn" type="button" title="Conversation info">
+            <b id="chatTitle">…</b><span id="chatStatus">…</span>
+          </button>
+          <span id="chatAvatar"></span>
+          <button class="icon-btn" id="searchInBtn" type="button" title="Search in conversation" aria-label="Search in conversation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
+          <button class="icon-btn" id="infoBtn" type="button" title="Conversation info" aria-label="Conversation info"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+        </div>
+        <div class="messages" id="messages" aria-live="polite"></div>
+        <div class="typing-bar" id="typingBar"></div>
+
+        <div class="composer-wrap">
+          <div class="reply-bar" id="replyBar" hidden>
+            <div class="txt"><b id="replyWho">Replying</b><span id="replyText"></span></div>
+            <button class="icon-btn" id="cancelReplyBtn" type="button" aria-label="Cancel reply"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+          </div>
+          <div class="attach-tray" id="attachTray" hidden></div>
+          <div class="emoji-panel" id="emojiPanel" hidden><div class="emoji-grid" id="emojiGrid"></div></div>
+          <div class="composer">
+            <button class="icon-btn" id="emojiBtn" type="button" title="Emoji" aria-label="Emoji"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/></svg></button>
+            <button class="icon-btn" id="attachBtn" type="button" title="Attach a photo or file" aria-label="Attach"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+            <input type="file" id="fileInput" hidden multiple accept="image/*,audio/*,.pdf,.txt,.doc,.docx,.zip">
+            <textarea id="composerInput" rows="1" placeholder="Message" aria-label="Message"></textarea>
+            <span class="rec-indicator" id="recIndicator" hidden>Recording…</span>
+            <button class="icon-btn" id="micBtn" type="button" title="Record a voice note" aria-label="Record voice note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
+            <button class="send-btn" id="sendBtn" type="button" title="Send" aria-label="Send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- ===================== MODALS ===================== -->
+<div class="modal-overlay" id="usersModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="New conversation">
+    <div class="modal-head"><h2>Start a new chat</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body">
+      <div class="invite-box">
+        <b>Waiting on someone?</b>
+        <p class="hint" style="margin:.35rem 0 .7rem">People show up here once they have a Pulse account on this server. Share your invite link — they tap it, create a free account, and then appear in the list below.</p>
+        <div style="display:flex;gap:.5rem">
+          <input id="inviteLinkInput" type="text" readonly aria-label="Your Pulse invite link">
+          <button class="btn btn-primary" id="copyInviteBtn" type="button">Copy link</button>
+        </div>
+      </div>
+      <button class="btn btn-ghost" id="openGroupBtn" type="button" style="width:100%;margin-bottom:1rem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Create group chat</button>
+      <div class="field"><label for="userSearch">Find people</label><input id="userSearch" type="search" placeholder="Search by name or username"></div>
+      <div id="userList"></div>
+      <p class="hint" id="userListHint">Tap a person to open a direct chat with them.</p>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="groupModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Create group chat">
+    <div class="modal-head"><h2>Create group chat</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body">
+      <div class="field"><label for="groupName">Group name</label><input id="groupName" type="text" placeholder="e.g. Weekend crew" maxlength="60"></div>
+      <div class="field"><label for="groupSearch">Add people (tap to select)</label><input id="groupSearch" type="search" placeholder="Search people"></div>
+      <div id="groupUserList"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost modal-close" type="button">Cancel</button>
+      <button class="btn btn-primary" id="createGroupBtn" type="button" style="flex:1">Create group</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="profileModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Your profile">
+    <div class="modal-head"><h2>Your profile and settings</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body">
+      <div style="display:flex;gap:1rem;align-items:center;margin-bottom:1.1rem">
+        <span class="avatar large" id="profileAvatarPreview">?</span>
+        <div style="flex:1">
+          <label style="display:block;font-size:.82rem;font-weight:700;margin-bottom:.4rem;color:var(--muted)">Avatar colour</label>
+          <div class="color-swatches" id="colorSwatches"></div>
+        </div>
+      </div>
+      <form id="profileForm">
+        <div class="field"><label for="profileName">Display name</label><input id="profileName" type="text" maxlength="60" required></div>
+        <div class="field"><label>Username</label><input id="profileUsername" type="text" disabled></div>
+        <div class="field"><label for="profileBio">Bio</label><input id="profileBio" type="text" maxlength="160" placeholder="A few words about you"></div>
+        <div class="field"><label for="profileNewPw">New password (leave blank to keep)</label><input id="profileNewPw" type="password" autocomplete="new-password" placeholder="••••••••"></div>
+        <div class="field" id="profileCurPwField" hidden><label for="profileCurPw">Current password (needed to change it)</label><input id="profileCurPw" type="password" autocomplete="current-password"></div>
+        <button class="btn btn-primary" type="submit" style="width:100%">Save changes</button>
+      </form>
+      <div class="switch-row"><div class="lbl"><b>Dark mode</b><span>Easy on the eyes at night</span></div>
+        <label class="switch"><input type="checkbox" id="themeSwitch"><span class="track"></span><span class="thumb"></span></label></div>
+      <div class="switch-row"><div class="lbl"><b>Browser notifications</b><span>Get alerted to new messages</span></div>
+        <label class="switch"><input type="checkbox" id="notifSwitch"><span class="track"></span><span class="thumb"></span></label></div>
+      <div class="switch-row"><div class="lbl"><b>Mute notification badge</b><span>Hide the unread count in the tab title</span></div>
+        <label class="switch"><input type="checkbox" id="muteSwitch"><span class="track"></span><span class="thumb"></span></label></div>
+      <p><button class="btn btn-ghost" id="installBtnProfile" type="button" style="width:100%">Install Pulse app on this device</button></p>
+      <p class="hint" id="installHintProfile"></p>
+      <div class="danger-zone">
+        <b>Session</b>
+        <p class="hint">Logging out keeps your messages safe on the server. You can log back in on any device.</p>
+        <button class="btn btn-danger" id="logoutBtn2" type="button">Log out</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="infoModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Conversation info">
+    <div class="modal-head"><h2>Conversation info</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body" id="infoBody"></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="searchModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Search in conversation">
+    <div class="modal-head"><h2>Search in conversation</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body">
+      <div class="field"><input id="searchInInput" type="search" placeholder="Type to search messages"></div>
+      <div id="searchResults"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="editModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Edit message" style="max-width:460px">
+    <div class="modal-head"><h2>Edit message</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body"><div class="field"><textarea id="editText" rows="4" maxlength="4000" style="width:100%;padding:.75rem .9rem;border:1.5px solid var(--border);border-radius:12px;background:var(--panel)"></textarea></div></div>
+    <div class="modal-foot"><button class="btn btn-ghost modal-close" type="button">Cancel</button><button class="btn btn-primary" id="saveEditBtn" type="button" style="flex:1">Save edit</button></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="confirmModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Please confirm" style="max-width:420px">
+    <div class="modal-head"><h2 id="confirmTitle">Are you sure?</h2></div>
+    <div class="modal-body"><p id="confirmText" style="color:var(--muted);line-height:1.6;margin:0"></p></div>
+    <div class="modal-foot"><button class="btn btn-ghost" id="confirmCancel" type="button">Cancel</button><button class="btn btn-danger" id="confirmOk" type="button" style="flex:1">Yes, do it</button></div>
+  </div>
+</div>
+
+<div class="context-sheet" id="contextSheet" hidden></div>
+<div class="lightbox" id="lightbox" hidden><button class="close" id="lightboxClose" type="button" aria-label="Close image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button><img id="lightboxImg" alt="Attachment preview"></div>
+<div class="toasts" id="toasts"></div>
+
+<script src="/js/app.js"></script>
+</body>
+</html>

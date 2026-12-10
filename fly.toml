@@ -1,0 +1,49 @@
+# Fly.io deployment for Pulse.
+# 1) Install flyctl:  brew install flyctl   (or see https://fly.io/docs/flyctl/install/)
+# 2) fly auth login
+# 3) Change "app" below to a unique name, then:
+#      fly launch --no-deploy
+#      fly volumes create pulse_data --size 1 --region iad
+#      fly deploy
+# Your app will be at https://<app>.fly.dev — HTTPS is automatic.
+# Data (data.json) persists on the /data volume across deploys/restarts.
+
+app = "pulse-chat"            # <-- change to a unique name, e.g. "pulse-chat-ethan"
+primary_region = "iad"        # pick a region near you: https://fly.io/docs/reference/regions/
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  HOST = "0.0.0.0"
+
+[[mounts]]
+  source = "pulse_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+  processes = ["app"]
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[http_service.checks]]
+  grace_period = "10s"
+  interval = "30s"
+  method = "GET"
+  timeout = "5s"
+  path = "/api/health"
+
+[checks]
+  [checks.health]
+    port = 8080
+    type = "http"
+    method = "GET"
+    path = "/api/health"

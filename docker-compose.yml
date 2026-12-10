@@ -1,0 +1,14 @@
+services:
+  pulse:
+    build: .
+    # Change the port if 8080 is taken:  "9000:8080"
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+    volumes:
+      - pulse-data:/data
+    restart: unless-stopped
+
+volumes:
+  pulse-data:
