@@ -27,7 +27,7 @@ import (
 //go:embed all:payload
 var payloadFS embed.FS
 
-const runtimeVersion = "v4"
+const runtimeVersion = "v5"
 
 // appVersion is included for parity with desktop_app.py (APP_VERSION);
 // the Python app reports its own version to GitHub when checking for
@@ -71,6 +71,11 @@ func fail(logf *os.File, format string, args ...interface{}) {
 // runtimeComplete checks a few sentinel files so a half-finished first
 // extraction (crash, antivirus) is detected and redone instead of
 // launching a broken runtime.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
 func runtimeComplete(dir string) bool {
 	for _, rel := range []string{
 		"python.exe",
@@ -79,6 +84,7 @@ func runtimeComplete(dir string) bool {
 		filepath.Join("app", "desktop_app.py"),
 		filepath.Join("app", "server.py"),
 		filepath.Join("Lib", "site-packages", "webview", "__init__.py"),
+		filepath.Join("dotnet", "dotnet.exe"),
 	} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
 			return false
@@ -149,10 +155,21 @@ func main() {
 
 	cmd := exec.Command(pythonExe, script)
 	cmd.Dir = filepath.Join(dir, "app")
+	// The embedded python.exe is a console-subsystem binary; without
+	// CREATE_NO_WINDOW it pops a terminal window next to the app.
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+		HideWindow:    true,
+	}
 	selfExe, _ := os.Executable()
 	cmd.Env = append(os.Environ(),
 		"PULSE_LAUNCHER_EXE="+selfExe,
 		"PULSE_APP_VERSION="+appVersion)
+	// Bundle a .NET runtime so pythonnet (used by pywebview for the
+	// native window) can load CoreCLR on machines that don't have one.
+	if dotnetRoot := filepath.Join(dir, "dotnet"); isDir(dotnetRoot) {
+		cmd.Env = append(cmd.Env, "DOTNET_ROOT="+dotnetRoot)
+	}
 	cmd.Stdin = nil
 	cmd.Stdout = logf
 	cmd.Stderr = logf
