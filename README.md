@@ -72,6 +72,21 @@ Installed, Pulse opens full-screen like a native app, stays signed in, and its s
 > On your own network over plain HTTP, iPhone Safari still chats fine in the browser — put Pulse
 > behind HTTPS (below) to unlock home-screen install + push-style notifications there.
 
+## Desktop apps (actual Mac/Windows installers)
+
+Pulse also ships as a real desktop app: `desktop_app.py` embeds the server
+and opens it in a native window (via pywebview) — no browser needed, chats
+stored locally per computer.
+
+- **Build it yourself:** `pip install -r requirements-desktop.txt && python3 build_desktop.py`
+  → macOS `dist/Pulse.app`, Windows `dist/Pulse.exe`, Linux `dist/Pulse`.
+- **Or let GitHub build it:** the *Build desktop apps* workflow
+  (`.github/workflows/build-desktop.yml`) runs for free on GitHub runners —
+  trigger it from the repo's **Actions** tab, or push a tag like `v1.0.0` to
+  publish a Release with `Pulse-macOS.zip` and `Pulse.exe` attached.
+- Builds are **unsigned**: macOS may require right-click → Open the first
+  time (Gatekeeper), and Windows SmartScreen → *More info → Run anyway*.
+
 ## Putting it online (share it with friends anywhere)
 
 Any static/Python host works — the server is a single file. Common paths:

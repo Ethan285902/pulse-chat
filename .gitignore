@@ -4,3 +4,13 @@ data.json.tmp
 __pycache__/
 *.pyc
 .DS_Store
+# Desktop app builds
+.venv-desktop/
+dist/
+build/
+*.spec
+pulse.icns
+pulse.ico
+
+# stray nested copies
+/pulse-chat/

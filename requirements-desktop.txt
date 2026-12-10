@@ -1,0 +1,5 @@
+# Build/run dependencies for the desktop app packaging only.
+# The Pulse server itself (server.py) still needs nothing beyond Python 3.9+.
+pyinstaller>=6.0
+pywebview>=4.0
+Pillow>=10.0
