@@ -86,6 +86,11 @@ stored locally per computer.
   publish a Release with `Pulse-macOS.zip` and `Pulse.exe` attached.
 - Builds are **unsigned**: macOS may require right-click → Open the first
   time (Gatekeeper), and Windows SmartScreen → *More info → Run anyway*.
+- **Windows `.exe` without a Windows machine:** `windows-launcher/main.go`
+  is a tiny Go launcher that embeds an embeddable CPython + pywebview +
+  the Pulse files, extracts them on first run, and starts the app — so
+  `GOOS=windows go build` can be cross-compiled from any OS. The shipped
+  `Pulse.exe` (see Releases) was built that way.
 
 ## Putting it online (share it with friends anywhere)
 

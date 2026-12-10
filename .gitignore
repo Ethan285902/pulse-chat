@@ -14,3 +14,5 @@ pulse.ico
 
 # stray nested copies
 /pulse-chat/
+# Windows launcher payload (assembled at build time)
+windows-launcher/payload/
