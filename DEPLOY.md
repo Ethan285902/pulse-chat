@@ -21,15 +21,11 @@ routes below provide HTTPS automatically (directly, or via a tunnel).
 
 ## Before you go public — important
 
-A fresh Pulse seeds demo accounts (`demo`, `maya`, `alex`, `sam`,
-`jordan`, `priya` — password `demo1234` for all). **Anyone online could
-log in as them.** Before sharing your public link:
-
-- Log in as each seeded user and change their password in
-  *Profile → New password*, **or**
-- Start with a clean database (delete `data.json` on the server, restart)
-  and register only your own account, **or**
-- Delete the seeded rows from `data.json` directly while the server is stopped.
+A fresh Pulse starts completely empty — there are no built-in accounts.
+The first person to visit `/app` and tap **Create account** becomes the
+first account. Register your own account first, then share your Pulse
+link so friends can join. (Older installs with the built-in demo users
+have them removed automatically on first boot after upgrading.)
 
 Back up `data.json` regularly — it *is* your entire database (copy the
 file, or the Docker volume: `docker compose exec pulse cp /data/data.json /data/backup.json`).
@@ -75,7 +71,8 @@ fly open                        # ---> https://<your-app>.fly.dev
 Notes:
 
 - `data.json` lives on the `/data` volume, so accounts/messages survive
-  deploys and restarts. First boot seeds the demo accounts automatically.
+  deploys and restarts. First boot starts empty — register the first
+  account at `/app`.
 - Custom domain later: `fly ips allocate -v4`, add a DNS A record, then
   `fly certs create chat.yourdomain.com`.
 - Back up data: `fly ssh console` inside the machine, or copy the volume.
@@ -206,7 +203,7 @@ sudo usermod -aG docker $USER
 exit            # log back in so docker permissions apply
 
 # 3) Back on your Mac: copy Pulse to the VM WITHOUT your local data.json,
-#    so the public server starts clean (it seeds fresh demo accounts):
+#    so the public server starts clean (empty — first registration wins):
 rsync -av --exclude data.json ~/pulse-chat/ ubuntu@pulsechat123.duckdns.org:~/pulse-chat/
 
 # 4) On the VM: point Caddy at your DuckDNS name and launch
@@ -220,10 +217,8 @@ docker compose -f docker-compose.prod.yml logs -f    # watch Caddy get the HTTPS
 ### Step F — Check it works, then make it yours
 
 1. Open `https://pulsechat123.duckdns.org` — the landing page should
-   load with a valid padlock. Log in at `/app` with `demo` /
-   `demo1234`, create your own account, and **change every seeded
-   password** (Profile settings) or delete those users — see the
-   security note at the top before sharing the link.
+   load with a valid padlock. Go to `/app`, tap **Create account**, and
+   register your own account first before sharing the link.
 2. **Backups:** all data is `/data/data.json` inside the `pulse-data`
    Docker volume. Copy it out any time, e.g.
    `docker compose -f docker-compose.prod.yml exec pulse cp /data/data.json /data/backup.json`
@@ -303,8 +298,8 @@ run `caffeinate` in the server terminal).
 - **AWS / Azure free tiers** — time-limited (roughly 6–12 months),
   then billing starts. Fine for a semester project, not "forever."
 - **Vercel / Netlify / GitHub Pages** — static hosting only, so Pulse
-  would fall back to its offline demo mode (local to each visitor's
-  browser; no shared accounts or sync). Fine for a demo link, not a
+  would fall back to its on-device mode (local to each visitor's
+  browser; no shared accounts or sync). Fine for a preview link, not a
   real release.
 - **Cloudflare Workers / Deno Deploy** — edge/serverless runtimes;
   Pulse's long-lived Python server + file storage don't fit without a

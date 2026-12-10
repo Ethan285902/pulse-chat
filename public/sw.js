@@ -1,6 +1,6 @@
 /* Pulse service worker: app-shell caching + offline fallback.
    Bump CACHE_VERSION when you change assets so phones pick up the update. */
-const CACHE_VERSION = "pulse-v8";
+const CACHE_VERSION = "pulse-v10";
 const SHELL = [
   "/",
   "/app",
@@ -29,6 +29,41 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => k !== CACHE_VERSION).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
+  );
+});
+
+// Web Push: show an OS notification even when no Pulse tab is open.
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch (e) {
+    try { data = { title: "Pulse Chat", body: event.data ? event.data.text() : "" }; } catch (e2) {}
+  }
+  const title = data.title || "Pulse Chat";
+  const options = {
+    body: data.body || "",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/icon-192.png",
+    tag: data.tag || "pulse",
+    data: { url: data.url || "/app" },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || "/app";
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
+      for (const w of wins) {
+        if ("focus" in w) {
+          if ("navigate" in w) w.navigate(url).catch(() => {});
+          return w.focus();
+        }
+      }
+      if (clients.openWindow) return clients.openWindow(url);
+    })
   );
 });
 

@@ -5,15 +5,21 @@ Serves the Pulse website + installable web app (PWA) and provides a
 real-time messaging API (REST + Server-Sent Events) with persistent
 storage in data.json. Run:  python3 server.py
 """
+import base64
 import hashlib
+import ipaddress
+import hmac
 import json
 import os
 import queue
 import re
 import secrets
 import socket
+import struct
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -30,7 +36,10 @@ SUBSCRIBERS = {}  # user_id -> set[queue.Queue]
 PALETTE = ["#6d28d9", "#0284c7", "#059669", "#d97706", "#db2777",
            "#4f46e5", "#0d9488", "#b45309", "#9333ea", "#2563eb"]
 
-DB = {"users": [], "conversations": [], "messages": [], "sessions": {}, "reads": {}}
+DB = {"users": [], "conversations": [], "messages": [], "sessions": {}, "reads": {},
+      "prefs": {}, "saved": {}, "pushSubs": {}, "vapid": {}, "emojis": []}
+
+CALLS = {}  # callId -> {id, kind, callerId, calleeId, convId, state, createdAt} (in-memory only)
 
 
 def now_ms():
@@ -57,11 +66,366 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# ---------------------------------------------------------------------------
+# Web Push (RFC 8291 aes128gcm + VAPID ES256) implemented with the standard
+# library only: P-256 elliptic-curve math, HKDF-SHA256, and a small pure
+# Python AES-128-GCM. This keeps Pulse zero-dependency while still allowing
+# real browser push notifications when the app is closed.
+# ---------------------------------------------------------------------------
+
+_P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+_P256_A = _P256_P - 3
+_P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+_P256_G = (0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
+           0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5)
+_P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+
+
+def _ec_add(p1, p2):
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1 = p1
+    x2, y2 = p2
+    if x1 == x2 and (y1 + y2) % _P256_P == 0:
+        return None
+    if p1 == p2:
+        lam = (3 * x1 * x1 + _P256_A) * pow(2 * y1, _P256_P - 2, _P256_P) % _P256_P
+    else:
+        lam = (y2 - y1) * pow((x2 - x1) % _P256_P, _P256_P - 2, _P256_P) % _P256_P
+    x3 = (lam * lam - x1 - x2) % _P256_P
+    y3 = (lam * (x1 - x3) - y1) % _P256_P
+    return (x3, y3)
+
+
+def _ec_mul(k, point):
+    result = None
+    addend = point
+    while k:
+        if k & 1:
+            result = _ec_add(result, addend)
+        addend = _ec_add(addend, addend)
+        k >>= 1
+    return result
+
+
+def _ec_pub_bytes(point):
+    x, y = point
+    return b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big")
+
+
+def _ec_parse_pub(pub):
+    if len(pub) != 65 or pub[0] != 4:
+        raise ValueError("bad public key")
+    x = int.from_bytes(pub[1:33], "big")
+    y = int.from_bytes(pub[33:65], "big")
+    if (y * y - (x * x * x + _P256_A * x + _P256_B)) % _P256_P != 0:
+        raise ValueError("point not on curve")
+    return (x, y)
+
+
+def _ec_keypair():
+    d = secrets.randbelow(_P256_N - 1) + 1
+    return d, _ec_pub_bytes(_ec_mul(d, _P256_G))
+
+
+def _b64u(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def ensure_vapid():
+    v = DB.get("vapid") or {}
+    if v.get("public") and v.get("private"):
+        return v
+    d, pub = _ec_keypair()
+    v = {"public": _b64u(pub), "private": _b64u(d.to_bytes(32, "big")),
+         "subject": os.environ.get("PULSE_VAPID_SUBJECT", "mailto:pulse@localhost")}
+    DB["vapid"] = v
+    return v
+
+
+def _vapid_jwt(audience, exp):
+    v = ensure_vapid()
+    d = int.from_bytes(_b64u_decode(v["private"]), "big")
+    head = _b64u(json.dumps({"typ": "JWT", "alg": "ES256"}, separators=(",", ":")).encode())
+    claim = _b64u(json.dumps({"aud": audience, "exp": exp, "sub": v["subject"]},
+                             separators=(",", ":")).encode())
+    msg = (head + "." + claim).encode()
+    z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+    while True:
+        k = secrets.randbelow(_P256_N - 1) + 1
+        r = _ec_mul(k, _P256_G)[0] % _P256_N
+        if r == 0:
+            continue
+        s = (pow(k, _P256_N - 2, _P256_N) * (z + r * d)) % _P256_N
+        if s:
+            break
+    if s > _P256_N // 2:
+        s = _P256_N - s
+    sig = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    return head + "." + claim + "." + _b64u(sig), _b64u_decode(v["public"])
+
+
+def _hkdf_extract(salt, ikm):
+    if salt is None:
+        salt = b"\x00" * 32
+    return hmac.new(salt, ikm, hashlib.sha256).digest()
+
+
+def _hkdf_expand(prk, info, length):
+    out, t, counter = b"", b"", 1
+    while len(out) < length:
+        t = hmac.new(prk, t + info + bytes([counter]), hashlib.sha256).digest()
+        out += t
+        counter += 1
+    return out[:length]
+
+
+# --- AES-128 (encryption only) + GCM ---------------------------------------
+
+def _gf_mul(a, b):
+    r = 0
+    while b:
+        if b & 1:
+            r ^= a
+        a = ((a << 1) ^ 0x1B) & 0xFF if a & 0x80 else a << 1
+        b >>= 1
+    return r
+
+
+def _make_sbox():
+    def gf_inv(a):
+        if a == 0:
+            return 0
+        r = 1
+        for _ in range(254):
+            r = _gf_mul(r, a)
+        return r
+    box = []
+    for i in range(256):
+        inv = gf_inv(i)
+        s = inv ^ ((inv << 1 | inv >> 7) & 0xFF) ^ ((inv << 2 | inv >> 6) & 0xFF) ^ \
+            ((inv << 3 | inv >> 5) & 0xFF) ^ ((inv << 4 | inv >> 4) & 0xFF) ^ 0x63
+        box.append(s & 0xFF)
+    return box
+
+
+_AES_SBOX = _make_sbox()
+_AES_RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36]
+
+
+def _aes_key_expand(key):
+    words = [list(key[i:i + 4]) for i in range(0, 16, 4)]
+    for i in range(4, 44):
+        temp = list(words[i - 1])
+        if i % 4 == 0:
+            temp = [_AES_SBOX[temp[1]] ^ _AES_RCON[i // 4 - 1],
+                    _AES_SBOX[temp[2]], _AES_SBOX[temp[3]], _AES_SBOX[temp[0]]]
+        words.append([words[i - 4][j] ^ temp[j] for j in range(4)])
+    return words
+
+
+def _aes_encrypt_block(key, block):
+    words = _aes_key_expand(key)
+    state = [[block[r + 4 * c] for c in range(4)] for r in range(4)]
+
+    def add_round(rnd):
+        for c in range(4):
+            for r in range(4):
+                state[r][c] ^= words[rnd * 4 + c][r]
+
+    def sub_bytes():
+        for r in range(4):
+            for c in range(4):
+                state[r][c] = _AES_SBOX[state[r][c]]
+
+    def shift_rows():
+        for r in range(1, 4):
+            state[r] = state[r][r:] + state[r][:r]
+
+    def mix_columns():
+        for c in range(4):
+            a = [state[r][c] for r in range(4)]
+            state[0][c] = _gf_mul(a[0], 2) ^ _gf_mul(a[1], 3) ^ a[2] ^ a[3]
+            state[1][c] = a[0] ^ _gf_mul(a[1], 2) ^ _gf_mul(a[2], 3) ^ a[3]
+            state[2][c] = a[0] ^ a[1] ^ _gf_mul(a[2], 2) ^ _gf_mul(a[3], 3)
+            state[3][c] = _gf_mul(a[0], 3) ^ a[1] ^ a[2] ^ _gf_mul(a[3], 2)
+
+    add_round(0)
+    for rnd in range(1, 10):
+        sub_bytes(); shift_rows(); mix_columns(); add_round(rnd)
+    sub_bytes(); shift_rows(); add_round(10)
+    return bytes(state[r][c] for c in range(4) for r in range(4))
+
+
+def _gf128_mul(x, y):
+    z_int, v_int = 0, y
+    for i in range(128):
+        if (x >> (127 - i)) & 1:
+            z_int ^= v_int
+        if v_int & 1:
+            v_int = (v_int >> 1) ^ (0xE1000000000000000000000000000000)
+        else:
+            v_int >>= 1
+    return z_int
+
+
+def _ghash(h_bytes, ciphertext):
+    h_int = int.from_bytes(h_bytes, "big")
+    y = 0
+    padded = ciphertext + b"\x00" * (-len(ciphertext) % 16)
+    for i in range(0, len(padded), 16):
+        y = _gf128_mul(y ^ int.from_bytes(padded[i:i + 16], "big"), h_int)
+    lengths = struct.pack(">QQ", 0, len(ciphertext) * 8)
+    y = _gf128_mul(y ^ int.from_bytes(lengths, "big"), h_int)
+    return y
+
+
+def _inc32(counter):
+    prefix, n = counter[:12], int.from_bytes(counter[12:], "big")
+    return prefix + ((n + 1) & 0xFFFFFFFF).to_bytes(4, "big")
+
+
+def aes_gcm_encrypt(key, nonce, plaintext):
+    h = _aes_encrypt_block(key, b"\x00" * 16)
+    j0 = nonce + b"\x00\x00\x00\x01"
+    out = bytearray()
+    counter = _inc32(j0)
+    for i in range(0, len(plaintext), 16):
+        stream = _aes_encrypt_block(key, counter)
+        chunk = plaintext[i:i + 16]
+        out.extend(bytes(a ^ b for a, b in zip(chunk, stream)))
+        counter = _inc32(counter)
+    s = _ghash(h, bytes(out))
+    tag_mask = _aes_encrypt_block(key, j0)
+    tag = bytes(a ^ b for a, b in zip(s.to_bytes(16, "big"), tag_mask))
+    return bytes(out), tag
+
+
+def aes_gcm_decrypt(key, nonce, ciphertext, tag):
+    h = _aes_encrypt_block(key, b"\x00" * 16)
+    j0 = nonce + b"\x00\x00\x00\x01"
+    s = _ghash(h, ciphertext)
+    tag_mask = _aes_encrypt_block(key, j0)
+    calc = bytes(a ^ b for a, b in zip(s.to_bytes(16, "big"), tag_mask))
+    if not hmac.compare_digest(calc, tag):
+        raise ValueError("GCM tag mismatch")
+    out = bytearray()
+    counter = _inc32(j0)
+    for i in range(0, len(ciphertext), 16):
+        stream = _aes_encrypt_block(key, counter)
+        chunk = ciphertext[i:i + 16]
+        out.extend(bytes(a ^ b for a, b in zip(chunk, stream)))
+        counter = _inc32(counter)
+    return bytes(out)
+
+
+def _push_encrypt(sub, payload_bytes):
+    """RFC 8291 aes128gcm encoding for one subscription."""
+    ua_pub = _b64u_decode(sub["p256dh"])
+    auth_secret = _b64u_decode(sub["auth"])
+    server_d, server_pub = _ec_keypair()
+    shared = _ec_mul(server_d, _ec_parse_pub(ua_pub))[0].to_bytes(32, "big")
+    prk_key = _hkdf_extract(auth_secret, shared)
+    key_info = b"WebPushInfo\x00" + ua_pub + server_pub
+    ikm = _hkdf_expand(prk_key, key_info, 32)
+    salt = secrets.token_bytes(16)
+    prk = _hkdf_extract(salt, ikm)
+    cek = _hkdf_expand(prk, b"Content-Encoding: aes128gcm\x00", 16)
+    nonce = _hkdf_expand(prk, b"Content-Encoding: nonce\x00", 12)
+    record_size = 4096
+    plaintext = payload_bytes + b"\x02" + b"\x00" * max(0, record_size - len(payload_bytes) - 17)
+    ciphertext, tag = aes_gcm_encrypt(cek, nonce, plaintext)
+    header = salt + struct.pack(">I", record_size) + bytes([len(server_pub)]) + server_pub
+    return header + ciphertext + tag, server_pub
+
+
+def _send_push(sub, payload):
+    try:
+        body, server_pub = _push_encrypt(sub, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        from urllib.parse import urlparse as _up
+        parsed = _up(sub["endpoint"])
+        audience = parsed.scheme + "://" + parsed.netloc
+        jwt, _ = _vapid_jwt(audience, int(time.time()) + 12 * 3600)
+        req = urllib.request.Request(sub["endpoint"], data=body, method="POST")
+        req.add_header("Authorization", "vapid t=%s, k=%s" % (jwt, _b64u(server_pub)))
+        req.add_header("Crypto-Key", "p256ecdsa=" + _b64u(server_pub))
+        req.add_header("Content-Encoding", "aes128gcm")
+        req.add_header("Content-Type", "application/octet-stream")
+        req.add_header("TTL", "86400")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 410):
+            with LOCK:
+                subs = DB.get("pushSubs", {}).get(sub.get("userId"), [])
+                DB["pushSubs"][sub.get("userId")] = [s for s in subs if s.get("endpoint") != sub.get("endpoint")]
+                try:
+                    save_db()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def push_to_user(user_id, payload):
+    for sub in list(DB.get("pushSubs", {}).get(user_id, [])):
+        threading.Thread(target=_send_push, args=(dict(sub, userId=user_id), payload), daemon=True).start()
+
+
 def save_db():
     tmp = DATA_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(DB, f, ensure_ascii=False)
     os.replace(tmp, DATA_FILE)
+
+
+DEMO_USERNAMES = {"demo", "maya", "alex", "sam", "jordan", "priya"}
+
+
+def _purge_demo_people():
+    """Remove the old seeded demo accounts (and their DMs/messages) from any
+    existing data file. Fresh installs simply start empty — the first person
+    to register becomes the first real account."""
+    bad_ids = {u["id"] for u in DB.get("users", []) if u.get("username", "").lower() in DEMO_USERNAMES}
+    if not bad_ids:
+        return
+    DB["users"] = [u for u in DB["users"] if u["id"] not in bad_ids]
+    keep_convs = []
+    for c in DB.get("conversations", []):
+        if c.get("type") == "group":
+            c["memberIds"] = [m for m in c.get("memberIds", []) if m not in bad_ids]
+            if c["memberIds"]:
+                keep_convs.append(c)
+        elif not (set(c.get("memberIds", [])) & bad_ids):
+            keep_convs.append(c)
+    DB["conversations"] = keep_convs
+    keep_conv_ids = {c["id"] for c in keep_convs}
+    DB["messages"] = [m for m in DB.get("messages", [])
+                      if m.get("convId") in keep_conv_ids and m.get("senderId") not in bad_ids]
+    msg_ids = {m["id"] for m in DB["messages"]}
+    for section in ("reads", "prefs", "saved", "pushSubs"):
+        per_user = DB.get(section) or {}
+        for bid in bad_ids:
+            per_user.pop(bid, None)
+    for uid_ in list(DB.get("saved", {})):
+        DB["saved"][uid_] = [x for x in DB["saved"][uid_] if x in msg_ids]
+    for tok, tid in list(DB.get("sessions", {}).items()):
+        if tid in bad_ids:
+            del DB["sessions"][tok]
+    for c in DB["conversations"]:
+        if c.get("pinnedMessageId") not in msg_ids:
+            c["pinnedMessageId"] = None
+    try:
+        save_db()
+    except Exception:
+        pass
+    print("Removed the old demo accounts from your data.")
 
 
 def load_db():
@@ -75,9 +439,31 @@ def load_db():
                     DB[key] = loaded[key]
         except Exception as exc:
             print("Warning: could not load data file (%s); starting fresh." % exc)
-    if not DB["users"]:
-        seed()
-        save_db()
+    _purge_demo_people()
+    # backfill v1.1 fields on groups created before they existed
+    _dirty = False
+    for _c in DB.get("conversations", []):
+        if _c.get("type") == "group":
+            if not _c.get("joinCode"):
+                _c["joinCode"] = secrets.token_urlsafe(9).replace("-", "").replace("_", "")[:12]
+                _dirty = True
+            if "photo" not in _c:
+                _c["photo"] = ""
+                _dirty = True
+            if "pinnedMessageId" not in _c:
+                _c["pinnedMessageId"] = None
+                _dirty = True
+    if _dirty:
+        try:
+            save_db()
+        except Exception:
+            pass
+    if not (DB.get("vapid") or {}).get("public"):
+        ensure_vapid()
+        try:
+            save_db()
+        except Exception:
+            pass
 
 
 def find_user(user_id=None, username=None):
@@ -94,68 +480,11 @@ def public_user(u):
         "id": u["id"], "username": u["username"], "name": u["name"],
         "bio": u.get("bio", ""), "color": u.get("color", PALETTE[0]),
         "avatar": u.get("avatar", ""), "online": u["id"] in ONLINE,
+        "status": u.get("status", "online"), "statusText": u.get("statusText", ""),
         "lastSeen": u.get("lastSeen", u.get("createdAt", 0)),
         "createdAt": u.get("createdAt", 0),
     }
 
-
-def seed():
-    t = now_ms()
-    hour = 3600 * 1000
-    people = [
-        ("demo", "Demo User", "", "Demo account — try sending a message.", "demo1234"),
-        ("maya", "Maya Chen", "", "Product designer. Coffee first.", "demo1234"),
-        ("alex", "Alex Rivera", "", "Weekend crew regular.", "demo1234"),
-        ("sam", "Sam Okafor", "", "Trail runner, occasional coder.", "demo1234"),
-        ("jordan", "Jordan Lee", "", "Mostly listening.", "demo1234"),
-        ("priya", "Priya Nair", "", "Usually replies quickly.", "demo1234"),
-    ]
-    users = {}
-    for i, (username, name, avatar, bio, pw) in enumerate(people):
-        salt, digest = hash_password(pw)
-        u = {"id": uid("u"), "username": username, "name": name, "avatar": avatar,
-             "bio": bio, "color": PALETTE[i % len(PALETTE)], "salt": salt, "pass": digest,
-             "createdAt": t - 30 * 24 * hour, "lastSeen": t}
-        DB["users"].append(u)
-        users[username] = u
-    demo, maya, alex, sam = users["demo"], users["maya"], users["alex"], users["sam"]
-
-    def conv(type_, member_ids, name=None):
-        c = {"id": uid("c"), "type": type_, "memberIds": member_ids,
-             "name": name or "", "createdBy": member_ids[0], "createdAt": t - 20 * 24 * hour}
-        DB["conversations"].append(c)
-        return c
-
-    def msg(c, sender, text, ago_hours, reactions=None):
-        m = {"id": uid("m"), "convId": c["id"], "senderId": sender["id"], "text": text,
-             "ts": t - int(ago_hours * hour), "editedAt": None, "deleted": False,
-             "reactions": reactions or {}, "replyTo": None, "attachments": []}
-        DB["messages"].append(m)
-        return m
-
-    c1 = conv("dm", [demo["id"], maya["id"]])
-    msg(c1, maya, "Hey, welcome to Pulse.", 5)
-    msg(c1, demo, "Hi Maya — this actually feels like a real chat app.", 4.9)
-    m = msg(c1, maya, "It is. Open the same link on your phone: same account, same conversations.", 4.8)
-    DB["messages"][-1]["reactions"] = {"👍": []}
-    msg(c1, maya, "Try the actions menu on a message to react, reply, edit or delete it.", 4.7)
-
-    c2 = conv("dm", [demo["id"], alex["id"]])
-    msg(c2, alex, "hey, did the group chat survive?", 50)
-    msg(c2, demo, "barely — check the Weekend crew chat", 49)
-
-    c3 = conv("group", [demo["id"], maya["id"], alex["id"], sam["id"]], "Weekend crew")
-    msg(c3, sam, "Hike Saturday morning? Weather looks perfect.", 26)
-    msg(c3, maya, "I'm in. Bringing snacks this time.", 25.5)
-    msg(c3, alex, "Only if you bring the good muffins again.", 25)
-    msg(c3, demo, "Count me in. Trails at 9?", 24)
-
-    c4 = conv("dm", [demo["id"], users["priya"]["id"]])
-    msg(c4, users["priya"], "Hi. New here too — send me a message and I'll reply.", 2)
-    msg(c4, users["priya"], "Tip: the attach button sends photos and files, the mic records voice notes.", 1.5)
-
-    DB["reads"] = {demo["id"]: {c1["id"]: t - 4 * hour, c2["id"]: t - 24 * hour,
-                               c3["id"]: t - 23 * hour, c4["id"]: t - 2 * hour}}
 
 
 def find_conv(conv_id):
@@ -170,14 +499,163 @@ def conv_messages(conv_id):
     return sorted(msgs, key=lambda m: (m["ts"], m["id"]))
 
 
-def message_view(m):
+def message_view(m, me_id=None):
+    saved = bool(me_id and m["id"] in DB.get("saved", {}).get(me_id, []))
     return {
         "id": m["id"], "convId": m["convId"], "senderId": m["senderId"],
         "text": "" if m.get("deleted") else m.get("text", ""),
         "ts": m["ts"], "editedAt": m.get("editedAt"), "deleted": bool(m.get("deleted")),
         "reactions": m.get("reactions", {}), "replyTo": m.get("replyTo"),
         "attachments": m.get("attachments", []),
+        "poll": None if m.get("deleted") else m.get("poll"),
+        "forwardOf": m.get("forwardOf"),
+        "mentions": m.get("mentions", []),
+        "saved": saved,
+        "embeds": [] if m.get("deleted") else m.get("embeds", []),
     }
+
+
+def get_pref(user_id, conv_id):
+    return DB.get("prefs", {}).get(user_id, {}).get(conv_id, {})
+
+
+def set_pref(user_id, conv_id, **kw):
+    per_user = DB.setdefault("prefs", {}).setdefault(user_id, {})
+    pref = per_user.setdefault(conv_id, {})
+    pref.update(kw)
+    return pref
+
+
+def parse_mentions(text, conv):
+    if not conv or not text:
+        return []
+    wanted = set(x.lower() for x in re.findall(r"@([A-Za-z0-9_.\-]{3,24})", text))
+    if not wanted:
+        return []
+    out = []
+    for mid in conv["memberIds"]:
+        u = find_user(user_id=mid)
+        if u and u["username"].lower() in wanted:
+            out.append(mid)
+    return out
+
+
+def msg_preview_text(m):
+    if m.get("deleted"):
+        return "Message deleted"
+    poll = m.get("poll")
+    if poll:
+        return "Poll: " + poll.get("question", "")
+    if m.get("attachments") and not m.get("text"):
+        return "Attachment"
+    return m.get("text", "")
+
+
+# --- link embeds (Discord-style unfurls) -----------------------------------
+# When a message contains a URL, fetch its OpenGraph/title info in the
+# background and attach an embed card. Private/loopback addresses are
+# refused so a shared link can't make the server probe your own network.
+
+def _public_http_url(url):
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None
+        host = parsed.hostname
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80),
+                                       proto=socket.IPPROTO_TCP)
+        except Exception:
+            return None
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                return None
+        return parsed
+    except Exception:
+        return None
+
+
+def _fetch_embed(url):
+    parsed = _public_http_url(url)
+    if not parsed:
+        return None
+    try:
+        from urllib.parse import urljoin
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (compatible; PulseEmbed/1.0) AppleWebKit/537.36",
+            "Accept": "text/html,*/*"})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            ctype = (resp.headers.get_content_type() or "")
+            raw = resp.read(300000)
+            final_url = resp.geturl()
+        if "html" not in ctype:
+            return None
+        html = raw.decode("utf-8", "ignore")
+
+        def meta(prop):
+            m = re.search(r'<meta[^>]+property=["\']' + re.escape(prop) +
+                          r'["\'][^>]+content=["\']([^"\']*)["\']', html, re.I)
+            if not m:
+                m = re.search(r'<meta[^>]+content=["\']([^"\']*)["\'][^>]+property=["\']' +
+                              re.escape(prop) + r'["\']', html, re.I)
+            return m.group(1).strip() if m else ""
+
+        def tag_text(tag):
+            m = re.search(r"<" + tag + r"[^>]*>(.*?)</" + tag + r">", html, re.I | re.S)
+            return re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
+
+        import html as _html
+        title = _html.unescape(meta("og:title") or tag_text("title"))[:160]
+        description = _html.unescape(meta("og:description") or meta("description"))[:300]
+        image = meta("og:image")
+        if image:
+            image = urljoin(final_url, _html.unescape(image))
+            if not _public_http_url(image):
+                image = ""
+        if not title and not description and not image:
+            return None
+        from urllib.parse import urlparse as _up
+        return {"url": url, "title": title, "description": description,
+                "image": image[:600] if image else "",
+                "site": (_up(url).hostname or "")[:80]}
+    except Exception:
+        return None
+
+
+def _attach_embeds_background(msg_id):
+    with LOCK:
+        msg = next((m for m in DB["messages"] if m["id"] == msg_id), None)
+        if not msg or msg.get("deleted"):
+            return
+        text = msg.get("text", "")
+        conv = find_conv(msg["convId"])
+        sender_id = msg["senderId"]
+    urls = []
+    for u in re.findall(r"https?://[^\s<>()\[\]\"']+", text):
+        u = u.rstrip(".,;:!?")
+        if u not in urls:
+            urls.append(u)
+    embeds = []
+    for u in urls[:2]:
+        emb = _fetch_embed(u)
+        if emb:
+            embeds.append(emb)
+    if not embeds:
+        return
+    with LOCK:
+        msg = next((m for m in DB["messages"] if m["id"] == msg_id), None)
+        if not msg or msg.get("deleted"):
+            return
+        msg["embeds"] = embeds
+        view = message_view(msg, sender_id)
+        try:
+            save_db()
+        except Exception:
+            pass
+    if conv:
+        broadcast_to_conv("message_updated", {"message": view, "convId": conv["id"]}, conv)
 
 
 def conv_view(c, me):
@@ -200,26 +678,28 @@ def conv_view(c, me):
         name, avatar, other_id = c.get("name") or "Group chat", "", None
     preview = ""
     if last:
-        if last.get("deleted"):
-            preview = "Message deleted"
-        elif last.get("attachments") and not last.get("text"):
-            preview = "📎 Attachment"
-        else:
-            preview = last.get("text", "").replace("\n", " ")[:90]
+        preview = msg_preview_text(last).replace("\n", " ")[:90]
         if c["type"] == "group" and preview and not last.get("deleted"):
             sender = find_user(user_id=last["senderId"])
             who = "You" if last["senderId"] == me["id"] else (sender["name"].split(" ")[0] if sender else "")
             if who:
                 preview = who + ": " + preview
+    pref = get_pref(me["id"], c["id"])
+    is_group = c["type"] == "group"
     return {
         "id": c["id"], "type": c["type"], "name": name, "avatar": avatar,
         "otherId": other_id, "memberIds": list(c["memberIds"]),
         "members": [public_user(u) for u in members],
         "createdBy": c.get("createdBy"), "createdAt": c.get("createdAt", 0),
         "unreadCount": unread, "myLastRead": read_ts, "memberReads": member_reads,
-        "lastMessage": message_view(last) if last else None,
+        "lastMessage": message_view(last, me["id"]) if last else None,
         "lastActivity": last["ts"] if last else c.get("createdAt", 0),
         "preview": preview,
+        "pinned": bool(pref.get("pinned")), "archived": bool(pref.get("archived")),
+        "muted": bool(pref.get("muted")),
+        "photo": c.get("photo", "") if is_group else "",
+        "joinCode": c.get("joinCode", "") if is_group else "",
+        "pinnedMessageId": c.get("pinnedMessageId"),
     }
 
 
@@ -242,6 +722,31 @@ def broadcast(event_type, data, recipient_ids=None):
 
 def broadcast_to_conv(event_type, data, conv):
     broadcast(event_type, data, conv["memberIds"])
+
+
+def notify_push_for_message(conv, msg, sender):
+    """Send real Web Push notifications to members who are not connected
+    right now (connected clients already get the SSE event + in-app toast).
+    Muted conversations are skipped unless the user was @mentioned."""
+    sender_name = sender["name"] if sender else "Someone"
+    if conv["type"] == "group":
+        title = conv.get("name") or "Group chat"
+        body = sender_name.split(" ")[0] + ": " + msg_preview_text(msg)
+    else:
+        title = sender_name
+        body = msg_preview_text(msg)
+    payload = {"title": title, "body": body[:160], "tag": "pulse-" + conv["id"],
+               "url": "/app?conv=" + conv["id"], "type": "message", "convId": conv["id"]}
+    mentions = msg.get("mentions", [])
+    for mid in conv["memberIds"]:
+        if mid == sender["id"]:
+            continue
+        if mid in ONLINE:
+            continue
+        if get_pref(mid, conv["id"]).get("muted") and mid not in mentions:
+            continue
+        if DB.get("pushSubs", {}).get(mid):
+            push_to_user(mid, payload)
 
 
 def make_session(user_id):
@@ -550,9 +1055,19 @@ class Handler(BaseHTTPRequestHandler):
                 me["avatar"] = str(body["avatar"]).strip()[:8]
             if "color" in body and str(body["color"]).startswith("#"):
                 me["color"] = str(body["color"])[:12]
+            if "status" in body:
+                st = str(body["status"])
+                if st in ("online", "idle", "dnd", "invisible"):
+                    me["status"] = st
+            if "statusText" in body:
+                me["statusText"] = str(body["statusText"])[:80]
             me["lastSeen"] = now_ms()
             save_db()
             broadcast("profile", {"user": public_user(me)})
+            broadcast("presence", {"userId": me["id"], "online": me["id"] in ONLINE,
+                                   "status": me.get("status", "online"),
+                                   "statusText": me.get("statusText", ""),
+                                   "lastSeen": me.get("lastSeen", 0)})
             self.send_json(200, {"user": public_user(me)})
             return True
 
@@ -569,7 +1084,225 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"users": users})
             return True
 
+        # ----- custom emoji -----
+        if path == "/api/emoji":
+            if method == "GET":
+                self.send_json(200, {"emojis": DB.get("emojis", [])})
+                return True
+            if method == "POST":
+                body, err = self.read_body()
+                if err: self.send_json(err[0], err[1]); return True
+                name = str(body.get("name", "")).strip().lower()
+                data_url = str(body.get("dataUrl", ""))
+                if not re.fullmatch(r"[a-z0-9_]{2,24}", name):
+                    self.send_json(400, {"error": "Emoji name must be 2–24 letters, numbers or underscores."}); return True
+                if not data_url.startswith("data:image/") or len(data_url) > 700000:
+                    self.send_json(400, {"error": "Emoji image must be an image under ~500 KB."}); return True
+                emojis = DB.setdefault("emojis", [])
+                if any(e.get("name") == name for e in emojis):
+                    self.send_json(409, {"error": "That emoji name is already taken."}); return True
+                if len(emojis) >= 128:
+                    self.send_json(400, {"error": "This server already has 128 custom emoji (the max)."}); return True
+                entry = {"id": uid("e"), "name": name, "dataUrl": data_url,
+                         "uploadedBy": me["id"], "createdAt": now_ms()}
+                emojis.append(entry)
+                save_db()
+                broadcast("emoji", {"emoji": entry})
+                self.send_json(201, {"emoji": entry})
+                return True
+            self.send_json(405, {"error": "Method not allowed."})
+            return True
+
+        m_emoji = re.match(r"^/api/emoji/([^/]+)$", path)
+        if m_emoji:
+            if method != "DELETE":
+                self.send_json(405, {"error": "Method not allowed."}); return True
+            emojis = DB.get("emojis", [])
+            target = next((e for e in emojis if e["id"] == m_emoji.group(1)), None)
+            if not target:
+                self.send_json(404, {"error": "Emoji not found."}); return True
+            if target.get("uploadedBy") != me["id"]:
+                self.send_json(403, {"error": "Only the person who added this emoji can remove it."}); return True
+            DB["emojis"] = [e for e in emojis if e["id"] != target["id"]]
+            save_db()
+            broadcast("emoji_removed", {"emojiId": target["id"], "name": target.get("name")})
+            self.send_json(200, {"ok": True})
+            return True
+
+        # ----- saved messages -----
+        if path == "/api/saved" and method == "GET":
+            ids = DB.get("saved", {}).get(me["id"], [])
+            items = []
+            for m in DB["messages"]:
+                if m["id"] in ids:
+                    c = find_conv(m["convId"])
+                    if c and me["id"] in c["memberIds"]:
+                        items.append({"message": message_view(m, me["id"]),
+                                      "conversation": conv_view(c, me)})
+            items.sort(key=lambda x: x["message"]["ts"] if not x["message"].get("deleted") else 0, reverse=True)
+            self.send_json(200, {"items": items})
+            return True
+
+        # ----- join a group by code (shareable join link) -----
+        if path == "/api/join" and method == "POST":
+            body, err = self.read_body()
+            if err: self.send_json(err[0], err[1]); return True
+            code = str(body.get("code", "")).strip()
+            target = None
+            for c in DB["conversations"]:
+                if c["type"] == "group" and c.get("joinCode") and c["joinCode"] == code:
+                    target = c
+                    break
+            if not target:
+                self.send_json(404, {"error": "That join link is invalid or expired."}); return True
+            if me["id"] not in target["memberIds"]:
+                target["memberIds"].append(me["id"])
+                save_db()
+                broadcast_to_conv("conversation", {"conversationId": target["id"]}, target)
+            self.send_json(200, {"conversation": conv_view(target, me)})
+            return True
+
+        # ----- Web Push subscriptions -----
+        if path == "/api/push/vapid-public-key" and method == "GET":
+            self.send_json(200, {"publicKey": ensure_vapid().get("public")})
+            return True
+
+        if path == "/api/push/subscribe":
+            if method == "POST":
+                body, err = self.read_body()
+                if err: self.send_json(err[0], err[1]); return True
+                endpoint = str(body.get("endpoint", ""))
+                keys = body.get("keys") or {}
+                p256dh = str(keys.get("p256dh", ""))
+                auth = str(keys.get("auth", ""))
+                if not endpoint.startswith("https://") or not p256dh or not auth:
+                    self.send_json(400, {"error": "Invalid push subscription."}); return True
+                subs = DB.setdefault("pushSubs", {}).setdefault(me["id"], [])
+                subs[:] = [s for s in subs if s.get("endpoint") != endpoint]
+                subs.append({"endpoint": endpoint, "p256dh": p256dh, "auth": auth, "createdAt": now_ms()})
+                save_db()
+                self.send_json(200, {"ok": True})
+                return True
+            if method == "DELETE":
+                body, err = self.read_body()
+                if err: self.send_json(err[0], err[1]); return True
+                endpoint = str(body.get("endpoint", ""))
+                subs = DB.get("pushSubs", {}).get(me["id"], [])
+                DB["pushSubs"][me["id"]] = [s for s in subs if s.get("endpoint") != endpoint]
+                save_db()
+                self.send_json(200, {"ok": True})
+                return True
+            self.send_json(405, {"error": "Method not allowed."})
+            return True
+
+        # ----- voice/video calls (signalling only; media is peer-to-peer) -----
+        if path.startswith("/api/calls"):
+            return self.api_calls(method, path, me)
+
         return self.api_conversations(method, path, query, me)
+
+    def api_calls(self, method, path, me):
+        def call_view(call):
+            return {"id": call["id"], "kind": call["kind"], "callerId": call["callerId"],
+                    "calleeId": call["calleeId"], "convId": call["convId"], "state": call["state"]}
+
+        def other_party(call):
+            return call["calleeId"] if me["id"] == call["callerId"] else call["callerId"]
+
+        # stale ringing calls expire after 2 minutes
+        stale = [cid for cid, c in list(CALLS.items())
+                 if c["state"] == "ringing" and now_ms() - c["createdAt"] > 120000]
+        for cid in stale:
+            stale_call = CALLS.pop(cid)
+            broadcast("call", {"action": "ended", "callId": cid, "endedBy": None,
+                               "reason": "timeout", "convId": stale_call["convId"]},
+                      [stale_call["callerId"], stale_call["calleeId"]])
+
+        m = re.match(r"^/api/calls(?:/([^/]+))?(?:/([^/]+))?$", path)
+        if not m:
+            self.send_json(404, {"error": "Not found."}); return True
+        call_id, action = m.group(1), m.group(2)
+
+        if not call_id:
+            if method != "POST":
+                self.send_json(405, {"error": "Method not allowed."}); return True
+            body, err = self.read_body()
+            if err: self.send_json(err[0], err[1]); return True
+            callee = find_user(user_id=body.get("calleeId")) if body.get("calleeId") else None
+            if not callee or callee["id"] == me["id"]:
+                self.send_json(400, {"error": "Pick a person to call."}); return True
+            kind = "video" if body.get("kind") == "video" else "audio"
+            conv = find_conv(body.get("convId", "")) if body.get("convId") else None
+            if not conv or me["id"] not in conv["memberIds"] or callee["id"] not in conv["memberIds"]:
+                conv = None
+                for c in DB["conversations"]:
+                    if c["type"] == "dm" and set(c["memberIds"]) == {me["id"], callee["id"]}:
+                        conv = c
+                        break
+            if not conv:
+                self.send_json(400, {"error": "You don't share a chat with this person."}); return True
+            for c in CALLS.values():
+                if me["id"] in (c["callerId"], c["calleeId"]) or callee["id"] in (c["callerId"], c["calleeId"]):
+                    self.send_json(409, {"error": "Someone is already in a call."}); return True
+            call = {"id": uid("call"), "kind": kind, "callerId": me["id"],
+                    "calleeId": callee["id"], "convId": conv["id"], "state": "ringing",
+                    "createdAt": now_ms()}
+            CALLS[call["id"]] = call
+            broadcast("call", {"action": "incoming", "call": call_view(call),
+                               "from": public_user(me)}, [callee["id"]])
+            broadcast("call", {"action": "ringing", "call": call_view(call)}, [me["id"]])
+            if DB.get("pushSubs", {}).get(callee["id"]) and callee["id"] not in ONLINE:
+                push_to_user(callee["id"], {"title": "Incoming call",
+                                             "body": me["name"] + " is calling…",
+                                             "tag": "pulse-call-" + call["id"],
+                                             "url": "/app?conv=" + conv["id"], "type": "call"})
+            self.send_json(201, {"call": call_view(call)})
+            return True
+
+        call = CALLS.get(call_id)
+        if not call or me["id"] not in (call["callerId"], call["calleeId"]):
+            self.send_json(404, {"error": "Call not found."}); return True
+
+        if action == "signal" and method == "POST":
+            body, err = self.read_body()
+            if err: self.send_json(err[0], err[1]); return True
+            signal = body.get("signal")
+            if signal is None:
+                self.send_json(400, {"error": "Missing signal."}); return True
+            broadcast("call_signal", {"callId": call["id"], "from": me["id"], "signal": signal},
+                      [other_party(call)])
+            self.send_json(200, {"ok": True})
+            return True
+
+        if action == "accept" and method == "POST":
+            if me["id"] != call["calleeId"] or call["state"] != "ringing":
+                self.send_json(400, {"error": "This call can't be accepted."}); return True
+            call["state"] = "active"
+            broadcast("call", {"action": "accepted", "call": call_view(call)}, [call["callerId"]])
+            self.send_json(200, {"call": call_view(call)})
+            return True
+
+        if action == "decline" and method == "POST":
+            if me["id"] != call["calleeId"]:
+                self.send_json(400, {"error": "Only the person being called can decline."}); return True
+            popped = CALLS.pop(call["id"], None)
+            if popped:
+                broadcast("call", {"action": "declined", "callId": call["id"], "convId": call["convId"]},
+                          [call["callerId"]])
+            self.send_json(200, {"ok": True})
+            return True
+
+        if action in ("end", "cancel") and method == "POST":
+            popped = CALLS.pop(call["id"], None)
+            if popped:
+                broadcast("call", {"action": "ended", "callId": call["id"], "endedBy": me["id"],
+                                   "convId": call["convId"]},
+                          [call["callerId"], call["calleeId"]])
+            self.send_json(200, {"ok": True})
+            return True
+
+        self.send_json(404, {"error": "Not found."})
+        return True
 
     def api_conversations(self, method, path, query, me):
         m_conv = re.match(r"^/api/conversations(?:/([^/]+))?(?:/([^/]+))?$", path)
@@ -587,7 +1320,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "reaction" and method == "POST":
                 body, err = self.read_body()
                 if err: self.send_json(err[0], err[1]); return True
-                emoji = str(body.get("emoji", "")).strip()[:8]
+                emoji = str(body.get("emoji", "")).strip()[:32]
                 if not emoji:
                     self.send_json(400, {"error": "Pick an emoji first."}); return True
                 reactions = msg.setdefault("reactions", {})
@@ -601,9 +1334,73 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     reactions.pop(emoji, None)
                 save_db()
-                view = message_view(msg)
+                view = message_view(msg, me["id"])
                 broadcast_to_conv("message_updated", {"message": view, "convId": conv["id"]}, conv)
                 self.send_json(200, {"message": view})
+                return True
+            if action == "vote" and method == "POST":
+                poll = msg.get("poll")
+                if not poll or msg.get("deleted"):
+                    self.send_json(400, {"error": "This message isn't a poll."}); return True
+                body, err = self.read_body()
+                if err: self.send_json(err[0], err[1]); return True
+                try:
+                    idx = int(body.get("optionIndex"))
+                except Exception:
+                    self.send_json(400, {"error": "Pick an option."}); return True
+                opts = poll.get("options", [])
+                if idx < 0 or idx >= len(opts):
+                    self.send_json(400, {"error": "Pick an option."}); return True
+                for o in opts:
+                    if me["id"] in o.get("votes", []):
+                        o["votes"].remove(me["id"])
+                opts[idx].setdefault("votes", [])
+                if me["id"] not in opts[idx]["votes"]:
+                    opts[idx]["votes"].append(me["id"])
+                save_db()
+                view = message_view(msg, me["id"])
+                broadcast_to_conv("message_updated", {"message": view, "convId": conv["id"]}, conv)
+                self.send_json(200, {"message": view})
+                return True
+            if action == "save" and method == "POST":
+                per_user = DB.setdefault("saved", {}).setdefault(me["id"], [])
+                if msg["id"] in per_user:
+                    per_user.remove(msg["id"])
+                    saved_now = False
+                else:
+                    per_user.append(msg["id"])
+                    saved_now = True
+                save_db()
+                self.send_json(200, {"saved": saved_now, "message": message_view(msg, me["id"])})
+                return True
+            if action == "forward" and method == "POST":
+                if msg.get("deleted"):
+                    self.send_json(400, {"error": "Can't forward a deleted message."}); return True
+                body, err = self.read_body()
+                if err: self.send_json(err[0], err[1]); return True
+                target = find_conv(body.get("convId", ""))
+                if not target or me["id"] not in target["memberIds"]:
+                    self.send_json(400, {"error": "Pick a chat you belong to."}); return True
+                poll_copy = None
+                if msg.get("poll"):
+                    poll_copy = {"question": msg["poll"].get("question", ""),
+                                 "options": [{"text": o.get("text", ""), "votes": []}
+                                             for o in msg["poll"].get("options", [])]}
+                new_msg = {"id": uid("m"), "convId": target["id"], "senderId": me["id"],
+                           "text": msg.get("text", ""), "ts": now_ms(), "editedAt": None,
+                           "deleted": False, "reactions": {}, "replyTo": None,
+                           "attachments": list(msg.get("attachments", [])),
+                           "poll": poll_copy,
+                           "forwardOf": {"id": msg["id"], "senderId": msg["senderId"]},
+                           "mentions": parse_mentions(msg.get("text", ""), target) if msg.get("text") else []}
+                DB["messages"].append(new_msg)
+                DB.setdefault("reads", {}).setdefault(me["id"], {})[target["id"]] = new_msg["ts"]
+                save_db()
+                view = message_view(new_msg, me["id"])
+                broadcast_to_conv("message", {"message": view, "conversation": conv_view(target, me)}, target)
+                notify_push_for_message(target, new_msg, me)
+                threading.Thread(target=_attach_embeds_background, args=(new_msg["id"],), daemon=True).start()
+                self.send_json(201, {"message": view})
                 return True
             if method in ("PATCH", "PUT"):
                 if msg["senderId"] != me["id"] or msg.get("deleted"):
@@ -658,7 +1455,9 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(400, {"error": "Pick at least one person."}); return True
                     c = {"id": uid("c"), "type": "group" if len(member_ids) > 2 else "dm",
                          "memberIds": member_ids, "name": str(body.get("name", "")).strip()[:60] or "Group chat",
-                         "createdBy": me["id"], "createdAt": now_ms()}
+                         "createdBy": me["id"], "createdAt": now_ms(),
+                         "joinCode": secrets.token_urlsafe(9).replace("-", "").replace("_", "")[:12] if len(member_ids) > 2 else "",
+                         "photo": "", "pinnedMessageId": None}
                     DB["conversations"].append(c)
                     kind = "group" if len(member_ids) > 2 else "dm"
                     if kind == "dm":
@@ -699,6 +1498,29 @@ class Handler(BaseHTTPRequestHandler):
             if method == "PATCH":
                 body, err = self.read_body()
                 if err: self.send_json(err[0], err[1]); return True
+                # per-user chat-list prefs: pin / archive / mute
+                if any(k in body for k in ("pinned", "archived", "muted")):
+                    kw = {}
+                    for k in ("pinned", "archived", "muted"):
+                        if k in body:
+                            kw[k] = bool(body[k])
+                    set_pref(me["id"], conv["id"], **kw)
+                    save_db()
+                    broadcast("conversation", {"conversationId": conv["id"]}, [me["id"]])
+                    self.send_json(200, {"conversation": conv_view(conv, me)})
+                    return True
+                # group photo (data URL image)
+                if "photo" in body:
+                    if conv["type"] != "group":
+                        self.send_json(400, {"error": "Only group chats can have a group photo."}); return True
+                    photo = str(body.get("photo") or "")
+                    if photo and (not photo.startswith("data:image/") or len(photo) > 1500000):
+                        self.send_json(400, {"error": "Group photo must be an image under ~1 MB."}); return True
+                    conv["photo"] = photo
+                    save_db()
+                    broadcast_to_conv("conversation", {"conversationId": conv["id"], "conversation": conv_view(conv, me)}, conv)
+                    self.send_json(200, {"conversation": conv_view(conv, me)})
+                    return True
                 if conv["type"] != "group":
                     self.send_json(400, {"error": "Only group chats can be renamed."}); return True
                 name = str(body.get("name", "")).strip()[:60]
@@ -740,14 +1562,74 @@ class Handler(BaseHTTPRequestHandler):
             if conv["type"] == "dm":
                 conv["type"] = "group"
                 conv["name"] = conv.get("name") or "Group chat"
+                if not conv.get("joinCode"):
+                    conv["joinCode"] = secrets.token_urlsafe(9).replace("-", "").replace("_", "")[:12]
             save_db()
             broadcast_to_conv("conversation", {"conversationId": conv["id"]}, conv)
             self.send_json(200, {"conversation": conv_view(conv, me)})
             return True
 
+        if sub == "kick" and method == "POST":
+            if conv["type"] != "group":
+                self.send_json(400, {"error": "Only group chats have members to remove."}); return True
+            if conv.get("createdBy") != me["id"]:
+                self.send_json(403, {"error": "Only the group creator can remove people."}); return True
+            body, err = self.read_body()
+            if err: self.send_json(err[0], err[1]); return True
+            kick_id = body.get("memberId")
+            if kick_id == me["id"] or kick_id not in conv["memberIds"]:
+                self.send_json(400, {"error": "Pick someone in this group to remove."}); return True
+            conv["memberIds"] = [x for x in conv["memberIds"] if x != kick_id]
+            save_db()
+            broadcast("conversation", {"conversationId": conv["id"]}, conv["memberIds"] + [kick_id])
+            self.send_json(200, {"conversation": conv_view(conv, me)})
+            return True
+
+        if sub == "pin" and method == "POST":
+            body, err = self.read_body()
+            if err: self.send_json(err[0], err[1]); return True
+            pin_id = body.get("messageId")
+            if pin_id:
+                target = next((m for m in conv_messages(conv["id"]) if m["id"] == pin_id), None)
+                if not target or target.get("deleted"):
+                    self.send_json(400, {"error": "Pick a message in this chat to pin."}); return True
+                conv["pinnedMessageId"] = pin_id
+            else:
+                conv["pinnedMessageId"] = None
+            save_db()
+            broadcast_to_conv("conversation", {"conversationId": conv["id"], "conversation": conv_view(conv, me)}, conv)
+            self.send_json(200, {"conversation": conv_view(conv, me)})
+            return True
+
+        if sub == "polls" and method == "POST":
+            body, err = self.read_body()
+            if err: self.send_json(err[0], err[1]); return True
+            question = str(body.get("question", "")).strip()[:160]
+            raw_options = body.get("options") or []
+            options = [str(o).strip()[:80] for o in raw_options if str(o).strip()]
+            if not question:
+                self.send_json(400, {"error": "A poll needs a question."}); return True
+            if len(options) < 2 or len(options) > 6:
+                self.send_json(400, {"error": "A poll needs 2–6 options."}); return True
+            msg = {"id": uid("m"), "convId": conv["id"], "senderId": me["id"],
+                   "text": "", "ts": now_ms(), "editedAt": None, "deleted": False,
+                   "reactions": {}, "replyTo": None, "attachments": [],
+                   "poll": {"question": question,
+                            "options": [{"text": t, "votes": []} for t in options]},
+                   "forwardOf": None,
+                   "mentions": parse_mentions(question, conv)}
+            DB["messages"].append(msg)
+            DB.setdefault("reads", {}).setdefault(me["id"], {})[conv["id"]] = msg["ts"]
+            save_db()
+            view = message_view(msg, me["id"])
+            broadcast_to_conv("message", {"message": view, "conversation": conv_view(conv, me)}, conv)
+            notify_push_for_message(conv, msg, me)
+            self.send_json(201, {"message": view, "conversation": conv_view(conv, me)})
+            return True
+
         if sub == "messages":
             if method == "GET":
-                msgs = [message_view(m) for m in conv_messages(conv["id"])]
+                msgs = [message_view(m, me["id"]) for m in conv_messages(conv["id"])]
                 self.send_json(200, {"messages": msgs, "conversation": conv_view(conv, me)})
                 return True
             if method == "POST":
@@ -762,12 +1644,16 @@ class Handler(BaseHTTPRequestHandler):
                     reply_to = None
                 msg = {"id": uid("m"), "convId": conv["id"], "senderId": me["id"],
                        "text": text, "ts": now_ms(), "editedAt": None, "deleted": False,
-                       "reactions": {}, "replyTo": reply_to, "attachments": attachments}
+                       "reactions": {}, "replyTo": reply_to, "attachments": attachments,
+                       "poll": None, "forwardOf": None,
+                       "mentions": parse_mentions(text, conv)}
                 DB["messages"].append(msg)
                 DB.setdefault("reads", {}).setdefault(me["id"], {})[conv["id"]] = msg["ts"]
                 save_db()
-                view = message_view(msg)
+                view = message_view(msg, me["id"])
                 broadcast_to_conv("message", {"message": view, "conversation": conv_view(conv, me)}, conv)
+                notify_push_for_message(conv, msg, me)
+                threading.Thread(target=_attach_embeds_background, args=(msg["id"],), daemon=True).start()
                 self.send_json(201, {"message": view, "conversation": conv_view(conv, me)})
                 return True
 
@@ -858,7 +1744,7 @@ def main():
     print("  App     : http://localhost:%d/app" % PORT)
     if ip:
         print("  On your phone (same Wi-Fi): http://%s:%d/app" % (ip, PORT))
-    print("  Demo login — username: demo · password: demo1234")
+    print("  First visit: create the first account to get started.")
     print("  Press Ctrl+C to stop.")
     print("=" * 54)
     try:

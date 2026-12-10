@@ -23,7 +23,7 @@ import (
 //go:embed all:payload
 var payloadFS embed.FS
 
-const runtimeVersion = "v1"
+const runtimeVersion = "v3"
 
 func fail(logf *os.File, format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)

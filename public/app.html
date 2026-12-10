@@ -44,7 +44,6 @@
       </div>
       <button class="btn btn-primary" id="authSubmit" type="submit" style="width:100%">Log in</button>
     </form>
-    <button class="btn btn-ghost auth-demo" id="demoBtn" type="button">Try the demo account</button>
     <div class="server-status"><span class="dot" id="serverDot"></span><span id="serverStatusText">Connecting to server…</span></div>
     <p class="hint" style="text-align:center;margin-top:1rem">New here? Create an account, then share your Pulse link with friends so they can join you.</p>
     <p style="text-align:center;margin:.4rem 0 0"><a href="/" style="font-size:.9rem">Back to the Pulse website</a></p>
@@ -53,7 +52,7 @@
 
 <!-- ===================== APP ===================== -->
 <div class="app-shell" id="appView" hidden>
-  <div class="offline-banner" id="offlineBanner" hidden>Offline demo mode — chats are saved on this device only. Run <b>python3 server.py</b> for multi-device sync. <a href="/" style="color:#fff;text-decoration:underline">How it works</a></div>
+  <div class="offline-banner" id="offlineBanner" hidden>On-device mode — chats are saved on this device only. Run <b>python3 server.py</b> for multi-device sync. <a href="/" style="color:#fff;text-decoration:underline">How it works</a></div>
   <div class="app-main">
 
     <aside class="sidebar" id="sidebar">
@@ -69,7 +68,9 @@
       <div class="side-actions">
         <button class="btn btn-primary" id="newChatBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>New chat</button>
         <button class="btn btn-ghost" id="inviteBtn" type="button" title="Copy an invite link for friends"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg>Invite</button>
+        <button class="btn btn-ghost" id="savedBtn" type="button" title="Your saved messages"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>Saved</button>
       </div>
+      <button class="archived-btn" id="archivedBtn" type="button" hidden></button>
       <div class="conv-list" id="convList" role="list"></div>
       <div class="side-foot">
         <span class="avatar small" id="footAvatar">?</span>
@@ -93,9 +94,12 @@
             <b id="chatTitle">…</b><span id="chatStatus">…</span>
           </button>
           <span id="chatAvatar"></span>
+          <button class="icon-btn" id="voiceCallBtn" type="button" title="Voice call" aria-label="Voice call" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
+          <button class="icon-btn" id="videoCallBtn" type="button" title="Video call" aria-label="Video call" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg></button>
           <button class="icon-btn" id="searchInBtn" type="button" title="Search in conversation" aria-label="Search in conversation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
           <button class="icon-btn" id="infoBtn" type="button" title="Conversation info" aria-label="Conversation info"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
         </div>
+        <button class="pinned-bar" id="pinnedBar" type="button" hidden></button>
         <div class="messages" id="messages" aria-live="polite"></div>
         <div class="typing-bar" id="typingBar"></div>
 
@@ -106,10 +110,14 @@
           </div>
           <div class="attach-tray" id="attachTray" hidden></div>
           <div class="emoji-panel" id="emojiPanel" hidden><div class="emoji-grid" id="emojiGrid"></div></div>
+          <div class="mention-box" id="mentionBox" hidden></div>
           <div class="composer">
             <button class="icon-btn" id="emojiBtn" type="button" title="Emoji" aria-label="Emoji"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01"/><path d="M15 9h.01"/></svg></button>
             <button class="icon-btn" id="attachBtn" type="button" title="Attach a photo or file" aria-label="Attach"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+            <button class="icon-btn" id="pollBtn" type="button" title="Create a poll" aria-label="Create a poll"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M8 16v-5"/><path d="M13 16V8"/><path d="M18 16v-8"/></svg></button>
             <input type="file" id="fileInput" hidden multiple accept="image/*,audio/*,.pdf,.txt,.doc,.docx,.zip">
+            <input type="file" id="groupPhotoInput" hidden accept="image/*">
+            <input type="file" id="emojiFile" hidden accept="image/*">
             <textarea id="composerInput" rows="1" placeholder="Message" aria-label="Message"></textarea>
             <span class="rec-indicator" id="recIndicator" hidden>Recording…</span>
             <button class="icon-btn" id="micBtn" type="button" title="Record a voice note" aria-label="Record voice note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
@@ -172,6 +180,14 @@
         <div class="field"><label for="profileName">Display name</label><input id="profileName" type="text" maxlength="60" required></div>
         <div class="field"><label>Username</label><input id="profileUsername" type="text" disabled></div>
         <div class="field"><label for="profileBio">Bio</label><input id="profileBio" type="text" maxlength="160" placeholder="A few words about you"></div>
+        <div class="field"><label for="profileStatus">Status</label>
+          <select id="profileStatus" style="width:100%;padding:.65rem;border:1.5px solid var(--border);border-radius:12px;background:var(--panel);color:var(--text)">
+            <option value="online">Online</option>
+            <option value="idle">Idle</option>
+            <option value="dnd">Do not disturb</option>
+            <option value="invisible">Invisible (appear offline)</option>
+          </select></div>
+        <div class="field"><label for="profileStatusText">Custom status</label><input id="profileStatusText" type="text" maxlength="80" placeholder="e.g. In a meeting, back at 3"></div>
         <div class="field"><label for="profileNewPw">New password (leave blank to keep)</label><input id="profileNewPw" type="password" autocomplete="new-password" placeholder="••••••••"></div>
         <div class="field" id="profileCurPwField" hidden><label for="profileCurPw">Current password (needed to change it)</label><input id="profileCurPw" type="password" autocomplete="current-password"></div>
         <button class="btn btn-primary" type="submit" style="width:100%">Save changes</button>
@@ -180,6 +196,8 @@
         <label class="switch"><input type="checkbox" id="themeSwitch"><span class="track"></span><span class="thumb"></span></label></div>
       <div class="switch-row"><div class="lbl"><b>Browser notifications</b><span>Get alerted to new messages</span></div>
         <label class="switch"><input type="checkbox" id="notifSwitch"><span class="track"></span><span class="thumb"></span></label></div>
+      <p><button class="btn btn-ghost" id="pushBtn" type="button" style="width:100%">Enable push notifications (alerts when Pulse is closed)</button></p>
+      <p class="hint" id="pushStatus"></p>
       <div class="switch-row"><div class="lbl"><b>Mute notification badge</b><span>Hide the unread count in the tab title</span></div>
         <label class="switch"><input type="checkbox" id="muteSwitch"><span class="track"></span><span class="thumb"></span></label></div>
       <p><button class="btn btn-ghost" id="installBtnProfile" type="button" style="width:100%">Install Pulse app on this device</button></p>
@@ -223,6 +241,52 @@
     <div class="modal-head"><h2 id="confirmTitle">Are you sure?</h2></div>
     <div class="modal-body"><p id="confirmText" style="color:var(--muted);line-height:1.6;margin:0"></p></div>
     <div class="modal-foot"><button class="btn btn-ghost" id="confirmCancel" type="button">Cancel</button><button class="btn btn-danger" id="confirmOk" type="button" style="flex:1">Yes, do it</button></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="pollModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Create poll" style="max-width:460px">
+    <div class="modal-head"><h2>Create poll</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body">
+      <div class="field"><label for="pollQuestion">Question</label><input id="pollQuestion" type="text" maxlength="160" placeholder="e.g. Where should we go for lunch?"></div>
+      <div class="field"><label>Options</label><div id="pollOptions"></div></div>
+      <button class="btn btn-ghost" id="pollAddOptionBtn" type="button" style="width:100%">+ Add option</button>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost modal-close" type="button">Cancel</button><button class="btn btn-primary" id="createPollBtn" type="button" style="flex:1">Create poll</button></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="forwardModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Forward message" style="max-width:440px">
+    <div class="modal-head"><h2>Forward to…</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body"><div id="forwardList"></div></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="savedModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Saved messages">
+    <div class="modal-head"><h2>Saved messages</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
+    <div class="modal-body"><div id="savedList"></div></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="callModal" hidden>
+  <div class="modal call-modal" role="dialog" aria-modal="true" aria-label="Call" style="max-width:560px;text-align:center">
+    <div class="call-videos">
+      <video id="remoteVideo" autoplay playsinline></video>
+      <video id="localVideo" autoplay playsinline muted></video>
+      <div class="call-avatar" id="callAvatar" hidden></div>
+    </div>
+    <h2 id="callTitle" style="margin:.9rem 0 .2rem">Calling…</h2>
+    <p class="hint" id="callStatus" style="margin:0 0 1rem">Ringing…</p>
+    <div class="call-controls">
+      <button class="btn btn-primary" id="acceptCallBtn" type="button" hidden>Accept</button>
+      <button class="btn btn-ghost" id="declineCallBtn" type="button" hidden>Decline</button>
+      <button class="icon-btn call-ctl" id="muteCallBtn" type="button" title="Mute microphone" aria-label="Mute microphone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
+      <button class="icon-btn call-ctl" id="camCallBtn" type="button" title="Turn camera off" aria-label="Toggle camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg></button>
+      <button class="icon-btn call-ctl" id="shareCallBtn" type="button" title="Share your screen" aria-label="Share your screen" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="m9 16-3-3 3-3"/><path d="M6 13h9"/></svg></button>
+      <button class="btn btn-danger" id="endCallBtn" type="button">End call</button>
+    </div>
   </div>
 </div>
 

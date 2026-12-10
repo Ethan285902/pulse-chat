@@ -1,7 +1,7 @@
 /* Pulse app — vanilla JS, no build step.
    Two transports behind one API surface:
    - "server" mode: talks to the Python Pulse server (REST + SSE), syncs across devices.
-   - "local" mode:  fully offline demo in localStorage (+ BroadcastChannel across tabs),
+   - "local" mode:  fully offline on-device store in localStorage (+ BroadcastChannel across tabs),
                     used when no server is reachable (e.g. opening the files directly). */
 (function () {
   "use strict";
@@ -19,6 +19,10 @@
   var ICON_REPLY = '<svg ' + SVG_ATTRS + '><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v.5"/></svg>';
   var ICON_DOTS = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
   var ICON_MIC = '<svg ' + SVG_ATTRS + '><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+  var ICON_PIN = '<svg ' + SVG_ATTRS + '><path d="M12 17v5"/><path d="M9 3h6l1 7 3 3H5l3-3 1-7Z"/></svg>';
+  var ICON_BELL_OFF = '<svg ' + SVG_ATTRS + '><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+  var ICON_PHONE = '<svg ' + SVG_ATTRS + '><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
+  var ICON_VIDEO = '<svg ' + SVG_ATTRS + '><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>';
   var ICON_STOP = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
 
   var S = {
@@ -39,6 +43,11 @@
     profileColor: "",
     authMode: "login",
     muted: localStorage.getItem("pulse_muted") === "1",
+    showArchived: false,
+    customEmoji: [],
+    forwardedMsgId: null,
+    call: null,            // active/outgoing call state
+    incomingCall: null,    // pending incoming call {call, from, offer, ice: []}
     sse: null,
     sseOpen: false,
     pollTimer: null,
@@ -86,7 +95,8 @@
   }
   function lastSeenText(u) {
     if (!u) return "";
-    if (u.online) return "Active now";
+    if (u.status === "invisible" && !(S.me && u.id === S.me.id)) return "Invisible";
+    if (u.online) return u.status === "idle" ? "Idle" : u.status === "dnd" ? "Do not disturb" : "Active now";
     if (!u.lastSeen) return "";
     var d = new Date(u.lastSeen), now = new Date();
     var mins = Math.round((now - u.lastSeen) / 60000);
@@ -204,55 +214,12 @@
     }).catch(function (e) { clearTimeout(timer); throw e; });
   }
 
-  /* ---------------- local (offline demo) store ---------------- */
-  var LOCAL_KEY = "pulse_local_db_v1";
+  /* ---------------- local (offline, on-device) store ----------------
+     Used only when no server is reachable. Starts empty: you create your
+     own account on this device and chat with people you add. */
+  var LOCAL_KEY = "pulse_local_db_v2";
   function localSeed() {
-    var t = Date.now(), hour = 3600000;
-    function person(id, username, name, avatar, bio, color) {
-      return { id: id, username: username, name: name, avatar: avatar, bio: bio, color: color,
-               password: "demo1234", online: false, lastSeen: t - hour, createdAt: t - 30 * 24 * hour };
-    }
-    var users = [
-      person("seed_demo", "demo", "Demo User", "", "Demo account — try sending a message.", PALETTE[0]),
-      person("seed_maya", "maya", "Maya Chen", "", "Product designer. Coffee first.", PALETTE[4]),
-      person("seed_alex", "alex", "Alex Rivera", "", "Weekend crew regular.", PALETTE[1]),
-      person("seed_sam", "sam", "Sam Okafor", "", "Trail runner, occasional coder.", PALETTE[2]),
-      person("seed_jordan", "jordan", "Jordan Lee", "", "Mostly listening.", PALETTE[6]),
-      person("seed_priya", "priya", "Priya Nair", "", "Usually replies quickly.", PALETTE[3])
-    ];
-    var db = { users: users, conversations: [], messages: [], reads: {} };
-    function conv(id, type, memberIds, name, ago) {
-      var c = { id: id, type: type, memberIds: memberIds, name: name || "", createdBy: memberIds[0], createdAt: t - ago };
-      db.conversations.push(c); return c;
-    }
-    function msg(c, senderId, text, ago) {
-      db.messages.push({ id: uid("m"), convId: c.id, senderId: senderId, text: text,
-        ts: t - ago, editedAt: null, deleted: false, reactions: {}, replyTo: null, attachments: [] });
-    }
-    var c1 = conv("local_c_maya", "dm", ["seed_demo", "seed_maya"], "", 5 * hour);
-    msg(c1, "seed_maya", "Hey, welcome to Pulse.", 5 * hour);
-    msg(c1, "seed_demo", "Hi Maya — this is the offline demo, no server needed.", 4.9 * hour);
-    msg(c1, "seed_maya", "Right? Run the server (python3 server.py) and this same account syncs to your phone too.", 4.8 * hour);
-    msg(c1, "seed_maya", "Send me a message — in demo mode, I'll reply.", 2 * hour);
-    var c2 = conv("local_c_alex", "dm", ["seed_demo", "seed_alex"], "", 50 * hour);
-    msg(c2, "seed_alex", "hey, did the group chat survive?", 48 * hour);
-    msg(c2, "seed_demo", "barely — check the Weekend crew chat", 47 * hour);
-    var c3 = conv("local_c_group", "group", ["seed_demo", "seed_maya", "seed_alex", "seed_sam"], "Weekend crew", 26 * hour);
-    msg(c3, "seed_sam", "Hike Saturday morning? Weather looks perfect.", 26 * hour);
-    msg(c3, "seed_maya", "I'm in! Bringing snacks this time", 25 * hour);
-    msg(c3, "seed_alex", "Only if you bring the good muffins again", 24 * hour);
-    msg(c3, "seed_demo", "Count me in. Trails at 9?", 23 * hour);
-    var c4 = conv("local_c_priya", "dm", ["seed_demo", "seed_priya"], "", 3 * hour);
-    msg(c4, "seed_priya", "Hi. Tip: use the attach button for photos or files, or the mic for a voice note.", 2 * hour);
-    c1.messagesFix = true;
-    db.reads = { seed_demo: {} };
-    db.conversations.forEach(function (c) {
-      var last = db.messages.filter(function (m) { return m.convId === c.id; }).pop();
-      db.reads.seed_demo[c.id] = last ? last.ts : c.createdAt;
-    });
-    // keep all seeded demo messages marked read except Priya's newest
-    db.reads.seed_demo[c4.id] = t - 3 * hour;
-    return db;
+    return { users: [], conversations: [], messages: [], reads: {} };
   }
   function localLoad() {
     try {
@@ -266,7 +233,8 @@
   function localSave(db) { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(db)); } catch (e) {} }
   function localPublic(u) {
     return { id: u.id, username: u.username, name: u.name, bio: u.bio || "", color: u.color || PALETTE[0],
-             avatar: u.avatar || "", online: !!u.online, lastSeen: u.lastSeen || u.createdAt || 0, createdAt: u.createdAt || 0 };
+             avatar: u.avatar || "", online: !!u.online, status: u.status || "online", statusText: u.statusText || "",
+             lastSeen: u.lastSeen || u.createdAt || 0, createdAt: u.createdAt || 0 };
   }
   function localConvView(db, c, me) {
     var members = c.memberIds.map(function (id) { return db.users.filter(function (u) { return u.id === id; })[0]; }).filter(Boolean);
@@ -301,37 +269,6 @@
   function localBroadcast(type, data) {
     if (S.bc) { try { S.bc.postMessage({ type: type, data: data }); } catch (e) {} }
   }
-  var BOT_REPLIES = [
-    "Haha, exactly.", "Oh nice — tell me more.",
-    "Same chat on every device. That's the whole point.", "Got it — replying from demo mode.",
-    "Agreed.", "Wait, that synced to the other tab?",
-    "Perfect. Let's plan it in the group chat.", "Sounds good — I'll call you later?"
-  ];
-  var botReplyIdx = {};
-  function scheduleBotReply(db, conv, me) {
-    var others = conv.memberIds.filter(function (id) { return id !== me.id; });
-    var candidates = others.filter(function (id) { var u = localFind(db, id); return u && id.indexOf("seed_") === 0; });
-    if (!candidates.length) return;
-    var botId = candidates[Math.floor(Math.random() * candidates.length)];
-    var idx = botReplyIdx[conv.id] || 0; botReplyIdx[conv.id] = idx + 1;
-    setTimeout(function () {
-      S.typing[conv.id] = S.typing[conv.id] || {}; S.typing[conv.id][botId] = Date.now() + 1800;
-      renderTypingBar(); renderConversations();
-    }, 650);
-    setTimeout(function () {
-      var fresh = localLoad();
-      var c = fresh.conversations.filter(function (x) { return x.id === conv.id; })[0];
-      if (!c || c.memberIds.indexOf(botId) < 0) return;
-      var m = { id: uid("m"), convId: conv.id, senderId: botId, text: BOT_REPLIES[idx % BOT_REPLIES.length],
-                ts: Date.now(), editedAt: null, deleted: false, reactions: {}, replyTo: null, attachments: [] };
-      fresh.messages.push(m);
-      localSave(fresh);
-      delete (S.typing[conv.id] || {})[botId];
-      localBroadcast("message", { message: m, convId: conv.id });
-      handleEvent({ type: "message", data: { message: m, convId: conv.id } }, true);
-    }, 2100);
-  }
-
   /* ---------------- unified API (server or local) ---------------- */
   function serverMode() { return S.mode === "server"; }
   function apiLogin(username, password) {
@@ -362,7 +299,6 @@
     return apiFetch("/api/auth/register", { method: "POST", body: { name: name, username: username, password: password } })
       .then(function (d) { S.token = d.token; localStorage.setItem("pulse_token", d.token); return d; });
   }
-  function apiDemoLogin() { return apiLogin("demo", "demo1234"); }
   function apiLogout() {
     if (serverMode() && S.token && S.token.indexOf("local-") !== 0) {
       return apiFetch("/api/auth/logout", { method: "POST" }).catch(function () {}).then(clearSession);
@@ -392,7 +328,7 @@
         if (String(patch.newPassword).length < 6) return Promise.reject(new Error("New password must be at least 6 characters."));
         u.password = String(patch.newPassword);
       }
-      ["name", "bio", "avatar", "color"].forEach(function (k) { if (patch[k] !== undefined) u[k] = patch[k]; });
+      ["name", "bio", "avatar", "color", "status", "statusText"].forEach(function (k) { if (patch[k] !== undefined) u[k] = patch[k]; });
       localSave(db); localBroadcast("profile", { user: localPublic(u) });
       return Promise.resolve({ user: localPublic(u) });
     }
@@ -468,7 +404,6 @@
       db.reads[me.id] = db.reads[me.id] || {}; db.reads[me.id][convId] = m.ts;
       localSave(db);
       localBroadcast("message", { message: m, convId: convId });
-      scheduleBotReply(db, c, me);
       return Promise.resolve(m);
     }
     return apiFetch("/api/conversations/" + encodeURIComponent(convId) + "/messages",
@@ -562,24 +497,163 @@
     return apiFetch("/api/conversations/" + encodeURIComponent(convId), { method: "DELETE" });
   }
 
+  /* ----- v1.1 features (server mode; local mode shows a notice) ----- */
+  function serverOnly() { return Promise.reject(new Error("That needs the Pulse server running (python3 server.py).")); }
+  function apiPref(convId, patch) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/conversations/" + encodeURIComponent(convId), { method: "PATCH", body: patch })
+      .then(function (d) { return d.conversation; });
+  }
+  function apiPinMessage(convId, msgId) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/conversations/" + encodeURIComponent(convId) + "/pin", { method: "POST", body: { messageId: msgId || null } })
+      .then(function (d) { return d.conversation; });
+  }
+  function apiKick(convId, userId) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/conversations/" + encodeURIComponent(convId) + "/kick", { method: "POST", body: { memberId: userId } })
+      .then(function (d) { return d.conversation; });
+  }
+  function apiPoll(convId, question, options) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/conversations/" + encodeURIComponent(convId) + "/polls", { method: "POST", body: { question: question, options: options } })
+      .then(function (d) { return d.message; });
+  }
+  function apiVote(msgId, idx) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/messages/" + encodeURIComponent(msgId) + "/vote", { method: "POST", body: { optionIndex: idx } })
+      .then(function (d) { return d.message; });
+  }
+  function apiForward(msgId, convId) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/messages/" + encodeURIComponent(msgId) + "/forward", { method: "POST", body: { convId: convId } })
+      .then(function (d) { return d.message; });
+  }
+  function apiSaveToggle(msgId) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/messages/" + encodeURIComponent(msgId) + "/save", { method: "POST", body: {} });
+  }
+  function apiSaved() {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/saved").then(function (d) { return d.items; });
+  }
+  function apiEmojiList() {
+    if (!serverMode()) return Promise.resolve([]);
+    return apiFetch("/api/emoji").then(function (d) { return d.emojis || []; });
+  }
+  function apiEmojiAdd(name, dataUrl) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/emoji", { method: "POST", body: { name: name, dataUrl: dataUrl } }).then(function (d) { return d.emoji; });
+  }
+  function apiEmojiDelete(id) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/emoji/" + encodeURIComponent(id), { method: "DELETE" });
+  }
+  function loadCustomEmoji() {
+    if (!serverMode()) return;
+    apiEmojiList().then(function (list) {
+      S.customEmoji = list;
+      renderEmojiGrid();
+    }).catch(function () {});
+  }
+  function customEmojiByName(name) {
+    return (S.customEmoji || []).filter(function (e) { return e.name === name; })[0] || null;
+  }
+  function emojiTokenHTML(token) {
+    var m = /^:([a-z0-9_]{2,24}):$/.exec(token || "");
+    if (m) {
+      var ce = customEmojiByName(m[1]);
+      if (ce) return '<img class="custemoji" src="' + esc(ce.dataUrl) + '" alt=":' + esc(ce.name) + ':" title=":' + esc(ce.name) + ':">';
+    }
+    return esc(token);
+  }
+  function apiJoinCode(code) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/join", { method: "POST", body: { code: code } }).then(function (d) { return d.conversation; });
+  }
+  function apiGroupPhoto(convId, dataUrl) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/conversations/" + encodeURIComponent(convId), { method: "PATCH", body: { photo: dataUrl } })
+      .then(function (d) { return d.conversation; });
+  }
+  function apiCallStart(calleeId, convId, kind) {
+    if (!serverMode()) return serverOnly();
+    return apiFetch("/api/calls", { method: "POST", body: { calleeId: calleeId, convId: convId, kind: kind } })
+      .then(function (d) { return d.call; });
+  }
+  function apiCallSignal(callId, signal) {
+    if (!serverMode() || !callId) return Promise.resolve({});
+    return apiFetch("/api/calls/" + encodeURIComponent(callId) + "/signal", { method: "POST", body: { signal: signal } }).catch(function () { return {}; });
+  }
+  function apiCallAction(callId, action) {
+    if (!serverMode() || !callId) return Promise.resolve({});
+    return apiFetch("/api/calls/" + encodeURIComponent(callId) + "/" + action, { method: "POST", body: {} }).catch(function () { return {}; });
+  }
+
+  function urlB64ToUint8Array(base64String) {
+    var padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    var base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    var raw = atob(base64);
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function apiPushSubscribe() {
+    if (!serverMode()) return Promise.reject(new Error("Push needs the server running over HTTPS (or localhost)."));
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      return Promise.reject(new Error("This browser doesn't support push here — open Pulse over HTTPS (or on localhost) in Chrome/Edge/Safari."));
+    }
+    return apiFetch("/api/push/vapid-public-key").then(function (d) {
+      if (!d.publicKey) throw new Error("Push isn't configured on this server.");
+      return Notification.requestPermission().then(function (perm) {
+        if (perm !== "granted") throw new Error("Notifications were not allowed.");
+        return navigator.serviceWorker.ready.then(function (reg) {
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(d.publicKey) });
+        });
+      }).then(function (sub) {
+        var json = sub.toJSON();
+        return apiFetch("/api/push/subscribe", { method: "POST", body: json }).then(function () { return sub; });
+      });
+    });
+  }
+  function maybeEnablePushSilent() {
+    if (!serverMode() || !("Notification" in window) || Notification.permission !== "granted") return;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+    navigator.serviceWorker.ready.then(function (reg) {
+      return reg.pushManager.getSubscription();
+    }).then(function (sub) {
+      if (sub) return apiFetch("/api/push/subscribe", { method: "POST", body: sub.toJSON() });
+    }).catch(function () {});
+  }
+
   /* ---------------- rendering ---------------- */
   function avatarHTML(opts) {
-    // opts: {name, color, emoji, size, online(null=hide dot), group}
+    // opts: {name, color, emoji, size, online(null=hide dot), group, status}
     var label = opts.emoji && opts.emoji.trim() ? esc(opts.emoji) : esc(initials(opts.name));
     var bg = opts.group ? "var(--grad)" : (opts.color || PALETTE[0]);
+    var dotCls = "";
+    if (opts.online !== null && opts.online !== undefined) {
+      var st = opts.status || "";
+      if (st === "invisible" || !opts.online) dotCls = " offline";
+      else if (st === "idle") dotCls = " idle";
+      else if (st === "dnd") dotCls = " dnd";
+    }
     var dot = opts.online === null || opts.online === undefined ? "" :
-      '<span class="presence' + (opts.online ? "" : " offline") + '"></span>';
+      '<span class="presence' + dotCls + '"></span>';
     return '<span class="avatar ' + (opts.size || "") + '" style="background:' + esc(bg) + '">' + label + dot + "</span>";
   }
   function convAvatarHTML(c, size) {
-    if (c.type === "group") return avatarHTML({ name: c.name, group: true, size: size, online: null });
+    if (c.type === "group") {
+      if (c.photo) return '<img class="avatar ' + (size || "") + '" src="' + esc(c.photo) + '" alt="">';
+      return avatarHTML({ name: c.name, group: true, size: size, online: null });
+    }
     var other = (c.members || []).filter(function (u) { return u.id !== (S.me && S.me.id); })[0] ||
                 { name: c.name, color: PALETTE[0], avatar: c.avatar, online: false };
-    return avatarHTML({ name: other.name, color: other.color, emoji: other.avatar || c.avatar, size: size, online: !!other.online });
+    return avatarHTML({ name: other.name, color: other.color, emoji: other.avatar || c.avatar, size: size, online: !!other.online, status: other.status });
   }
   function renderMyBits() {
     if (!S.me) return;
-    var a = avatarHTML({ name: S.me.name, color: S.me.color, emoji: S.me.avatar, size: "small", online: true });
+    var a = avatarHTML({ name: S.me.name, color: S.me.color, emoji: S.me.avatar, size: "small", online: true, status: S.me.status });
     $("#myAvatar").outerHTML = a.replace('class="avatar', 'id="myAvatar" class="avatar');
     var f = avatarHTML({ name: S.me.name, color: S.me.color, emoji: S.me.avatar, size: "small", online: null });
     $("#footAvatar").outerHTML = f.replace('class="avatar', 'id="footAvatar" class="avatar');
@@ -588,14 +662,25 @@
   }
   function updateTitleBadge() {
     if (S.muted) { document.title = "Pulse Chat"; return; }
-    var total = S.convs.reduce(function (n, c) { return n + (c.unreadCount || 0); }, 0);
+    var total = S.convs.reduce(function (n, c) { return n + (c.muted || c.archived ? 0 : (c.unreadCount || 0)); }, 0);
     document.title = total ? "(" + total + ") Pulse Chat" : "Pulse Chat";
   }
   function renderConversations() {
     if (!S.me) return;
     var q = ($("#convSearch").value || "").toLowerCase().trim();
+    var archived = S.convs.filter(function (c) { return c.archived; });
+    var archBtn = $("#archivedBtn");
+    if (archBtn) {
+      archBtn.hidden = !archived.length && !S.showArchived;
+      archBtn.textContent = S.showArchived ? "Hide archived chats" : "Archived chats (" + archived.length + ")";
+    }
     var list = S.convs.filter(function (c) {
+      if (c.archived && !S.showArchived) return false;
       return !q || c.name.toLowerCase().indexOf(q) >= 0 || (c.preview || "").toLowerCase().indexOf(q) >= 0;
+    });
+    list = list.slice().sort(function (a, b) {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+      return (b.lastActivity || 0) - (a.lastActivity || 0);
     });
     var box = $("#convList");
     if (!list.length) {
@@ -608,12 +693,14 @@
       var preview = typing.length ? (c.type === "group" ? typing[0].name.split(" ")[0] + " is typing…" : "typing…") : c.preview;
       var mine = c.lastMessage && S.me && c.lastMessage.senderId === S.me.id && !c.lastMessage.deleted;
       var ticks = mine && c.type === "dm" ? '<span class="ticks' + (isReadByOthers(c, c.lastMessage) ? " read" : "") + '">✓✓&nbsp;</span>' : "";
+      var flags = (c.pinned ? '<span class="conv-flag" title="Pinned">' + ICON_PIN + "</span>" : "") +
+        (c.muted ? '<span class="conv-flag" title="Muted">' + ICON_BELL_OFF + "</span>" : "");
       return '<button type="button" class="conv-item' + (c.id === S.activeId ? " active" : "") + '" data-conv="' + esc(c.id) + '" role="listitem">' +
         convAvatarHTML(c) +
-        '<span class="conv-meta"><span class="conv-top"><span class="conv-name">' + esc(c.name) + "</span>" +
+        '<span class="conv-meta"><span class="conv-top"><span class="conv-name">' + esc(c.name) + flags + "</span>" +
         '<span class="conv-time' + (c.unreadCount ? " unread" : "") + '">' + (c.lastMessage ? timeFmt(c.lastMessage.ts) : "") + "</span></span>" +
         '<span class="conv-preview' + (typing.length ? " typing" : "") + '">' + ticks + esc(preview || "No messages yet") + "</span></span>" +
-        (c.unreadCount ? '<span class="unread-badge">' + c.unreadCount + "</span>" : "") +
+        (c.unreadCount ? '<span class="unread-badge' + (c.muted ? " muted-badge" : "") + '">' + c.unreadCount + "</span>" : "") +
         "</button>";
     }).join("");
     updateTitleBadge();
@@ -638,9 +725,28 @@
       st.textContent = (c.members || []).map(function (u) { return u.name.split(" ")[0]; }).join(", ");
     } else {
       var other = (c.members || []).filter(function (u) { return u.id !== S.me.id; })[0];
-      st.className = other && other.online ? "online-t" : "";
-      st.textContent = other ? lastSeenText(other) : "";
+      st.className = other && other.online && other.status !== "dnd" && other.status !== "idle" ? "online-t" : "";
+      st.textContent = other ? (other.statusText ? other.statusText : lastSeenText(other)) : "";
     }
+    var showCall = c.type === "dm" && serverMode();
+    var vc = $("#voiceCallBtn"), dc = $("#videoCallBtn");
+    if (vc) vc.hidden = !showCall;
+    if (dc) dc.hidden = !showCall;
+    renderPinnedBar();
+  }
+  function renderPinnedBar() {
+    var bar = $("#pinnedBar");
+    if (!bar) return;
+    var c = activeConv();
+    if (!c || !c.pinnedMessageId) { bar.hidden = true; return; }
+    var msg = null;
+    for (var i = 0; i < S.messages.length; i++) if (S.messages[i].id === c.pinnedMessageId) { msg = S.messages[i]; break; }
+    if (!msg || msg.deleted) { bar.hidden = true; return; }
+    var sender = userById(msg.senderId);
+    var label = msg.poll ? ("Poll: " + msg.poll.question) : (msg.text || "Attachment");
+    bar.hidden = false;
+    bar.innerHTML = ICON_PIN + "<b>Pinned:</b><span>" + esc((sender ? sender.name.split(" ")[0] + ": " : "") + label) + "</span>";
+    bar.setAttribute("data-pinmsg", msg.id);
   }
   function renderTypingBar() {
     var c = activeConv(), el = $("#typingBar");
@@ -679,8 +785,75 @@
     return '<span class="reactions">' + keys.map(function (e) {
       var mine = S.me && r[e].indexOf(S.me.id) >= 0;
       return '<button type="button" class="reaction-chip' + (mine ? " mine" : "") + '" data-react="' + esc(e) + '" data-msg="' + esc(msg.id) + '" title="' + r[e].length + ' reaction(s)">' +
-        esc(e) + " " + r[e].length + "</button>";
+        emojiTokenHTML(e) + " " + r[e].length + "</button>";
     }).join("") + "</span>";
+  }
+  function fmtMsgText(msg) {
+    // Discord-style Markdown-lite, applied to escaped text only:
+    // ```code block```, `code`, **bold**, *italic*, ~~strike~~, > quote
+    var codeBlocks = [];
+    var raw = (msg.text || "").replace(/```([\s\S]*?)```/g, function (m, code) {
+      codeBlocks.push(code);
+      return "\u0001CODE" + (codeBlocks.length - 1) + "\u0001";
+    });
+    var t = esc(raw);
+    t = t.replace(/(^|\n)&gt;[ \t]?([^\n]*)/g, "$1<blockquote>$2</blockquote>");
+    t = t.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    t = t.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    t = t.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    t = t.replace(/(^|[^*\w<])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    t = linkify(t);
+    var c = activeConv();
+    var ids = (msg.mentions || []).filter(function (id) { return id !== (S.me && S.me.id) || true; });
+    if (c && ids.length) {
+      var names = [];
+      ids.forEach(function (id) {
+        var u = userById(id);
+        if (u) names.push(u.username);
+      });
+      names.sort(function (a, b) { return b.length - a.length; });
+      names.forEach(function (un) {
+        var re = new RegExp("@" + un.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g");
+        t = t.replace(re, '<span class="mention">@' + un + "</span>");
+      });
+    }
+    t = t.replace(/:([a-z0-9_]{2,24}):/g, function (m, name) {
+      var ce = customEmojiByName(name);
+      return ce ? '<img class="custemoji" src="' + esc(ce.dataUrl) + '" alt=":' + esc(name) + ':" title=":' + esc(name) + ':">' : m;
+    });
+    t = t.replace(/\u0001CODE(\d+)\u0001/g, function (m, i) {
+      return '<pre class="codeblock">' + esc(codeBlocks[parseInt(i, 10)] || "") + "</pre>";
+    });
+    return t.replace(/\n/g, "<br>");
+  }
+  function embedsHTML(msg) {
+    if (!msg.embeds || !msg.embeds.length) return "";
+    return msg.embeds.map(function (e) {
+      return '<a class="embed-card" href="' + esc(e.url) + '" target="_blank" rel="noopener noreferrer">' +
+        (e.image ? '<img class="embed-img" src="' + esc(e.image) + '" alt="">' : "") +
+        '<span class="embed-body">' +
+        (e.site ? '<span class="embed-site">' + esc(e.site) + "</span>" : "") +
+        (e.title ? '<span class="embed-title">' + esc(e.title) + "</span>" : "") +
+        (e.description ? '<span class="embed-desc">' + esc(e.description) + "</span>" : "") +
+        "</span></a>";
+    }).join("");
+  }
+  function pollHTML(msg) {
+    var p = msg.poll;
+    if (!p) return "";
+    var total = p.options.reduce(function (n, o) { return n + (o.votes ? o.votes.length : 0); }, 0);
+    var html = '<span class="poll-box"><span class="poll-q">' + esc(p.question) + "</span>";
+    p.options.forEach(function (o, i) {
+      var votes = o.votes || [];
+      var isMine = S.me && votes.indexOf(S.me.id) >= 0;
+      var pct = total ? Math.round((votes.length / total) * 100) : 0;
+      html += '<button type="button" class="poll-opt' + (isMine ? " mine" : "") + '" data-vote="' + i + '" data-msg="' + esc(msg.id) + '">' +
+        '<span class="poll-bar" style="width:' + pct + '%"></span>' +
+        '<span class="poll-txt">' + esc(o.text) + "</span>" +
+        '<span class="poll-pct">' + (total ? pct + "%" : "") + "</span></button>";
+    });
+    html += '<span class="poll-meta">' + total + (total === 1 ? " vote" : " votes") + " · tap an option to vote</span></span>";
+    return html;
   }
   function renderMessages(keepScroll) {
     var box = $("#messages");
@@ -699,16 +872,19 @@
       var grouped = prevSender === msg.senderId && (msg.ts - prevTs) < 5 * 60 * 1000;
       prevSender = msg.senderId; prevTs = msg.ts;
       var showSender = c && c.type === "group" && !mine && !grouped && sender;
+      var fwdLabel = msg.forwardOf && !msg.deleted ? '<span class="forward-label">Forwarded</span>' : "";
       var body = "";
       if (msg.deleted) {
         body = '<span class="bubble deleted">This message was deleted</span>';
+      } else if (msg.poll) {
+        body = '<span class="bubble">' + fwdLabel + pollHTML(msg) + "</span>";
       } else if (!msg.text && msg.attachments && msg.attachments.length) {
-        body = '<span class="bubble">' + attachmentsHTML(msg, mine) + "</span>";
+        body = '<span class="bubble">' + fwdLabel + attachmentsHTML(msg, mine) + "</span>";
       } else if (isEmojiOnly(msg.text || "") && !(msg.attachments || []).length) {
-        body = '<span class="bubble emoji-only">' + esc(msg.text) + "</span>";
+        body = '<span class="bubble emoji-only">' + fwdLabel + esc(msg.text) + "</span>";
       } else {
-        body = '<span class="bubble">' + replyQuoteHTML(msg) + attachmentsHTML(msg, mine) +
-          '<span class="msg-text">' + linkify(esc(msg.text || "")).replace(/\n/g, "<br>") + "</span></span>";
+        body = '<span class="bubble">' + fwdLabel + replyQuoteHTML(msg) + attachmentsHTML(msg, mine) +
+          '<span class="msg-text">' + fmtMsgText(msg) + "</span>" + embedsHTML(msg) + "</span>";
       }
       if (msg.deleted) body = body.replace('class="bubble deleted"', 'class="bubble deleted"');
       var edited = msg.editedAt ? " · edited" : "";
@@ -770,6 +946,7 @@
     opts = opts || {};
     S.activeId = convId;
     S.replyTo = null; S.pendingFiles = [];
+    hideMentionBox();
     $("#replyBar").hidden = true; renderAttachTray();
     document.body.classList.add("chat-open");
     $("#emptyState").hidden = true;
@@ -793,9 +970,11 @@
   function notifyIncoming(msg, convId) {
     if (!S.me || msg.senderId === S.me.id || S.muted) return;
     var c = S.convs.filter(function (x) { return x.id === convId; })[0];
+    var mentioned = msg.mentions && msg.mentions.indexOf(S.me.id) >= 0;
+    if (c && c.muted && !mentioned) return;
     var sender = userById(msg.senderId);
     var title = sender ? sender.name : (c ? c.name : "Pulse");
-    var body = msg.deleted ? "Message deleted" : (msg.text || "Attachment");
+    var body = msg.deleted ? "Message deleted" : (msg.poll ? ("Poll: " + msg.poll.question) : (msg.text || "Attachment"));
     var isHere = convId === S.activeId && !document.hidden;
     if (!isHere && "Notification" in window && Notification.permission === "granted") {
       try {
@@ -820,7 +999,12 @@
         break;
       case "presence": {
         var u = userById(data.userId);
-        if (u) { u.online = !!data.online; if (data.lastSeen) u.lastSeen = data.lastSeen; }
+        if (u) {
+          u.online = !!data.online;
+          if (data.lastSeen) u.lastSeen = data.lastSeen;
+          if (data.status) u.status = data.status;
+          if (data.statusText !== undefined) u.statusText = data.statusText;
+        }
         renderConversations(); renderChatHead();
         break;
       }
@@ -870,6 +1054,12 @@
         }
         refreshDeb();
         break;
+      case "call":
+        handleCallEvent(data);
+        break;
+      case "call_signal":
+        handleCallSignal(data);
+        break;
       case "profile":
         if (data.user) {
           if (S.me && data.user.id === S.me.id) { S.me = data.user; renderMyBits(); }
@@ -879,6 +1069,19 @@
           }
           renderConversations(); renderChatHead();
         }
+        break;
+      case "emoji":
+        if (data.emoji) {
+          S.customEmoji = S.customEmoji || [];
+          if (!S.customEmoji.some(function (e) { return e.id === data.emoji.id; })) {
+            S.customEmoji.push(data.emoji);
+            renderEmojiGrid();
+          }
+        }
+        break;
+      case "emoji_removed":
+        S.customEmoji = (S.customEmoji || []).filter(function (e) { return e.id !== data.emojiId; });
+        renderEmojiGrid();
         break;
     }
   }
@@ -919,6 +1122,214 @@
     });
   }
 
+  /* ---------------- voice / video calls (WebRTC) ---------------- */
+  function callPeer() {
+    var c = activeConv();
+    if (!c) return null;
+    return (c.members || []).filter(function (u) { return u.id !== (S.me && S.me.id); })[0] || null;
+  }
+  function iceConfig() {
+    return { iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }] };
+  }
+  function showCallUI(stateText, peerName, kind, incoming) {
+    $("#callModal").hidden = false;
+    $("#callTitle").textContent = peerName || "Pulse call";
+    $("#callStatus").textContent = stateText;
+    $("#acceptCallBtn").hidden = !incoming;
+    $("#declineCallBtn").hidden = !incoming;
+    $("#endCallBtn").hidden = incoming;
+    $("#muteCallBtn").style.display = incoming ? "none" : "";
+    var cam = $("#camCallBtn");
+    cam.style.display = (!incoming && kind === "video") ? "" : "none";
+    var share = $("#shareCallBtn");
+    if (share) share.style.display = (!incoming && kind === "video") ? "" : "none";
+    var av = $("#callAvatar");
+    if (kind === "video") { av.hidden = true; $("#remoteVideo").style.display = ""; }
+    else {
+      av.hidden = false; $("#remoteVideo").style.display = "none";
+      av.innerHTML = avatarHTML({ name: peerName || "?", size: "large", online: null });
+    }
+    $("#localVideo").style.display = kind === "video" ? "" : "none";
+  }
+  function stopShare() {
+    var call = S.call;
+    if (!call || !call.pc || !call.sharing) return;
+    var sender = call.pc.getSenders().filter(function (s) { return s.track && s.track.kind === "video"; })[0];
+    if (sender && call.camTrack) {
+      sender.replaceTrack(call.camTrack).catch(function () {});
+    }
+    if (call.shareStream) call.shareStream.getTracks().forEach(function (t) { t.stop(); });
+    call.sharing = false; call.shareStream = null;
+    if (call.stream) $("#localVideo").srcObject = call.stream;
+    var sb = $("#shareCallBtn");
+    if (sb) { sb.classList.remove("off"); sb.title = "Share your screen"; }
+    $("#callStatus").textContent = "In call with " + (call.peerName || "");
+  }
+  function cleanupCall() {
+    if (S.call) {
+      try { if (S.call.pc) S.call.pc.close(); } catch (e) {}
+      if (S.call.stream) S.call.stream.getTracks().forEach(function (t) { t.stop(); });
+      if (S.call.shareStream) S.call.shareStream.getTracks().forEach(function (t) { t.stop(); });
+    }
+    S.call = null;
+    S.incomingCall = null;
+    $("#callModal").hidden = true;
+    var rv = $("#remoteVideo"), lv = $("#localVideo");
+    if (rv) rv.srcObject = null;
+    if (lv) lv.srcObject = null;
+    $("#muteCallBtn").classList.remove("off");
+    $("#camCallBtn").classList.remove("off");
+  }
+  function wirePeer(pc, callId) {
+    pc.onicecandidate = function (e) {
+      if (e.candidate) apiCallSignal(callId, { candidate: e.candidate.toJSON() });
+    };
+    pc.ontrack = function (e) {
+      var rv = $("#remoteVideo");
+      if (e.streams && e.streams[0]) rv.srcObject = e.streams[0];
+      else if (e.track) {
+        if (!rv.srcObject) rv.srcObject = new MediaStream();
+        rv.srcObject.addTrack(e.track);
+      }
+      if (rv.style.display === "none") { rv.style.display = ""; $("#callAvatar").hidden = true; }
+    };
+    pc.onconnectionstatechange = function () {
+      if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+        toast("Call connection lost");
+        apiCallAction(callId, "end").then(function () { cleanupCall(); });
+      }
+    };
+  }
+  function getCallMedia(kind) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return Promise.reject(new Error("Calls need camera/mic access in a secure context (HTTPS or localhost) in Chrome, Edge, Firefox or Safari."));
+    }
+    return navigator.mediaDevices.getUserMedia({ audio: true, video: kind === "video" ? { facingMode: "user" } : false });
+  }
+  function startCall(kind) {
+    var c = activeConv();
+    var peer = callPeer();
+    if (!c || !peer) { toast("Calls are available in 1-on-1 chats."); return; }
+    if (!serverMode()) { toast("Calls need the Pulse server running."); return; }
+    if (S.call || S.incomingCall) { toast("You're already in a call."); return; }
+    getCallMedia(kind).then(function (stream) {
+      var pc = new RTCPeerConnection(iceConfig());
+      stream.getTracks().forEach(function (t) { pc.addTrack(t, stream); });
+      $("#localVideo").srcObject = stream;
+      return apiCallStart(peer.id, c.id, kind).then(function (call) {
+        S.call = { id: call.id, pc: pc, stream: stream, kind: kind, role: "caller", remoteSet: false, iceQueue: [], peerName: peer.name };
+        wirePeer(pc, call.id);
+        showCallUI("Ringing " + peer.name + "…", peer.name, kind, false);
+        return pc.createOffer().then(function (offer) {
+          return pc.setLocalDescription(offer).then(function () {
+            return apiCallSignal(call.id, { type: "offer", sdp: pc.localDescription.sdp });
+          });
+        });
+      });
+    }).catch(function (e) {
+      toast(e.message || "Couldn't start the call — check camera/mic permissions.");
+      // tell server to tear down a half-created call if we got one
+      if (S.call) apiCallAction(S.call.id, "end");
+      cleanupCall();
+    });
+  }
+  function acceptIncomingCall() {
+    var inc = S.incomingCall;
+    if (!inc) return;
+    getCallMedia(inc.call.kind).then(function (stream) {
+      var pc = new RTCPeerConnection(iceConfig());
+      stream.getTracks().forEach(function (t) { pc.addTrack(t, stream); });
+      $("#localVideo").srcObject = stream;
+      S.call = { id: inc.call.id, pc: pc, stream: stream, kind: inc.call.kind, role: "callee", remoteSet: false, iceQueue: [], peerName: inc.from ? inc.from.name : "Caller" };
+      wirePeer(pc, inc.call.id);
+      var applyOffer = function () {
+        var offer = { type: "offer", sdp: inc.offer && inc.offer.sdp };
+        return pc.setRemoteDescription(offer).then(function () {
+          S.call.remoteSet = true;
+          return flushIceQueue();
+        }).then(function () { return pc.createAnswer(); })
+          .then(function (ans) { return pc.setLocalDescription(ans); })
+          .then(function () { return apiCallSignal(inc.call.id, { type: "answer", sdp: pc.localDescription.sdp }); });
+      };
+      var p = inc.offer ? applyOffer() : Promise.resolve();
+      return p.then(function () {
+        return apiCallAction(inc.call.id, "accept");
+      }).then(function () {
+        S.incomingCall = null;
+        showCallUI("In call with " + S.call.peerName, S.call.peerName, inc.call.kind, false);
+      });
+    }).catch(function (e) { toast(e.message || "Couldn't join the call."); });
+  }
+  function declineIncomingCall() {
+    var inc = S.incomingCall;
+    if (inc) apiCallAction(inc.call.id, "decline");
+    cleanupCall();
+  }
+  function endActiveCall() {
+    var call = S.call;
+    if (call) apiCallAction(call.id, "end");
+    cleanupCall();
+  }
+  function flushIceQueue() {
+    var call = S.call;
+    if (!call || !call.pc) return Promise.resolve();
+    var q = call.iceQueue.splice(0);
+    var p = Promise.resolve();
+    q.forEach(function (cand) {
+      p = p.then(function () { return call.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(function () {}); });
+    });
+    return p;
+  }
+  function handleCallSignal(data) {
+    var inc = S.incomingCall;
+    if (inc && data.callId === inc.call.id) {
+      if (data.signal && data.signal.type === "offer") inc.offer = data.signal;
+      else if (data.signal && data.signal.candidate) inc.ice.push(data.signal.candidate);
+      return;
+    }
+    var call = S.call;
+    if (!call || data.callId !== call.id) return;
+    var sig = data.signal || {};
+    if (sig.type === "answer") {
+      call.pc.setRemoteDescription({ type: "answer", sdp: sig.sdp }).then(function () {
+        call.remoteSet = true;
+        flushIceQueue();
+        $("#callStatus").textContent = "In call with " + call.peerName;
+      }).catch(function () {});
+    } else if (sig.candidate) {
+      if (call.remoteSet) call.pc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(function () {});
+      else call.iceQueue.push(sig.candidate);
+    }
+  }
+  function handleCallEvent(data) {
+    if (!data) return;
+    if (data.action === "incoming") {
+      if (S.call || S.incomingCall) { apiCallAction(data.call.id, "decline"); return; }
+      S.incomingCall = { call: data.call, from: data.from, offer: null, ice: [] };
+      var name = data.from ? data.from.name : "Someone";
+      showCallUI(name + " is calling (" + data.call.kind + ")…", name, data.call.kind, true);
+      var c = S.convs.filter(function (x) { return x.id === data.call.convId; })[0];
+      if (c && c.type === "dm" && S.activeId !== c.id) activateCallConv(c.id);
+      return;
+    }
+    if (data.action === "declined") {
+      if (S.call && S.call.id === data.callId) { toast("Call declined"); cleanupCall(); }
+      return;
+    }
+    if (data.action === "ended") {
+      var match = (S.call && S.call.id === data.callId) || (S.incomingCall && S.incomingCall.call.id === data.callId);
+      if (match) { if (data.endedBy && S.call && data.endedBy !== S.me.id) toast("Call ended"); cleanupCall(); }
+      return;
+    }
+    if (data.action === "accepted" && S.call && data.call && S.call.id === data.call.id) {
+      $("#callStatus").textContent = "Connected…";
+    }
+  }
+  function activateCallConv(convId) {
+    // open the conversation so an incoming call also lands you in the chat
+    if (convId && convId !== S.activeId) openConversation(convId);
+  }
+
   /* ---------------- composer ---------------- */
   function autoGrow(ta) {
     ta.style.height = "auto";
@@ -950,16 +1361,52 @@
       return '<span class="attach-item">' + inner + '<button type="button" class="rm" data-rm="' + i + '" aria-label="Remove attachment">✕</button></span>';
     }).join("");
   }
+  var EIGHTBALL = ["Yes, definitely.", "Signs point to yes.", "Ask again later.", "Not a chance.", "It is certain.", "Outlook not so good.", "Very doubtful.", "Absolutely yes.", "Cannot predict now.", "Don't count on it."];
+  function slashCommand(text) {
+    var m = text.match(/^\s*\/([a-z]+)\s?([\s\S]*)$/i);
+    if (!m) return text;
+    var cmd = m[1].toLowerCase(), arg = (m[2] || "").trim();
+    if (cmd === "poll") {
+      if (!serverMode()) { toast("Polls need the Pulse server running."); return text; }
+      var ta0 = $("#composerInput");
+      ta0.value = ""; autoGrow(ta0); hideMentionBox();
+      openPollModal();
+      if (arg) $("#pollQuestion").value = arg;
+      return null;
+    }
+    if (cmd === "shrug") return (arg ? arg + " " : "") + "¯\\_(ツ)_/¯";
+    if (cmd === "8ball") {
+      if (!arg) { toast("Ask a yes/no question, like: /8ball will it rain?"); return null; }
+      return "8ball: " + arg + " — " + EIGHTBALL[Math.floor(Math.random() * EIGHTBALL.length)];
+    }
+    if (cmd === "roll") {
+      var n = parseInt(arg, 10);
+      if (!n || n < 2 || n > 1000) n = 6;
+      return "Rolled " + (1 + Math.floor(Math.random() * n)) + " (1–" + n + ")";
+    }
+    if (cmd === "flip") return "Coin flip: " + (Math.random() < 0.5 ? "Heads" : "Tails");
+    if (cmd === "me") {
+      if (!arg) { toast("Type an action, like: /me waves hello"); return null; }
+      return "*" + arg + "*";
+    }
+    if (cmd === "help") { toast("Slash commands: /poll · /shrug · /8ball · /roll · /flip · /me"); return null; }
+    return text;
+  }
   function sendCurrent() {
     var ta = $("#composerInput");
     var text = ta.value;
     if (!S.activeId) { toast("Pick a conversation first."); return; }
     if (!text.trim() && !S.pendingFiles.length) return;
+    if (!S.pendingFiles.length && text.trim().charAt(0) === "/") {
+      var transformed = slashCommand(text);
+      if (transformed === null) return;
+      text = transformed;
+    }
     var btn = $("#sendBtn"); btn.disabled = true;
     var files = S.pendingFiles.slice();
     var replyId = S.replyTo ? S.replyTo.id : null;
     apiSend(S.activeId, text, files, replyId).then(function (msg) {
-      ta.value = ""; autoGrow(ta);
+      ta.value = ""; autoGrow(ta); hideMentionBox();
       S.pendingFiles = []; renderAttachTray(); setReply(null);
       if (!S.messages.some(function (m) { return m.id === msg.id; })) {
         S.messages.push(msg); S.messages.sort(function (a, b) { return a.ts - b.ts; });
@@ -1027,9 +1474,38 @@
     }).catch(function () { toast("Microphone permission was denied."); });
   }
   function renderEmojiGrid() {
-    $("#emojiGrid").innerHTML = EMOJIS.map(function (e) {
-      return '<button type="button" data-emoji="' + esc(e) + '" aria-label="Insert ' + esc(e) + '">' + esc(e) + "</button>";
+    var custom = (S.customEmoji || []).map(function (e) {
+      return '<button type="button" data-custom-emoji="' + esc(e.name) + '" aria-label="Custom emoji ' + esc(e.name) + '" title=":' + esc(e.name) + ':"><img class="custemoji" src="' + esc(e.dataUrl) + '" alt=":' + esc(e.name) + ':"></button>';
     }).join("");
+    $("#emojiGrid").innerHTML =
+      '<div class="emoji-section-h">Custom emoji</div>' +
+      '<div class="emoji-custom-row">' + custom +
+      (serverMode() ? '<button type="button" data-upload-emoji title="Add a custom emoji from an image" aria-label="Add custom emoji">+</button>' : "") +
+      "</div>" +
+      '<div class="emoji-section-h">Emoji</div>' +
+      EMOJIS.map(function (e) {
+        return '<button type="button" data-emoji="' + esc(e) + '" aria-label="Insert ' + esc(e) + '">' + esc(e) + "</button>";
+      }).join("");
+  }
+  function compressEmojiToDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          var max = 128, scale = Math.min(1, max / Math.max(img.width, img.height));
+          var canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL("image/png"));
+        };
+        img.onerror = reject;
+        img.src = String(reader.result);
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
   }
   function insertAtCursor(ta, text) {
     var start = ta.selectionStart || ta.value.length, end = ta.selectionEnd || ta.value.length;
@@ -1059,9 +1535,12 @@
     sheet.innerHTML =
       '<div class="react-row">' + COMMON_REACTIONS.map(function (e) {
         var on = msg.reactions && msg.reactions[e] && msg.reactions[e].indexOf(S.me.id) >= 0;
-        return '<button type="button" data-reactpick="' + esc(e) + '" style="' + (on ? "background:var(--panel2);border-radius:12px" : "") + '">' + esc(e) + "</button>";
+        return '<button type="button" data-reactpick="' + esc(e) + '" style="' + (on ? "background:var(--panel2);border-radius:12px" : "") + '">' + emojiTokenHTML(e) + "</button>";
       }).join("") + '<button type="button" data-act="more-reactions" title="All emoji">More</button></div>' +
       '<button type="button" data-act="reply">Reply</button>' +
+      '<button type="button" data-act="forward">Forward</button>' +
+      '<button type="button" data-act="save">' + (msg.saved ? "Unsave" : "Save message") + "</button>" +
+      '<button type="button" data-act="pin">' + (activeConv() && activeConv().pinnedMessageId === msg.id ? "Unpin message" : "Pin message") + "</button>" +
       (mine ? '<button type="button" data-act="edit">Edit message</button>' : "") +
       '<button type="button" data-act="copy">Copy text</button>' +
       (mine ? '<button type="button" data-act="delete" class="danger">Delete message</button>' : "") +
@@ -1090,6 +1569,210 @@
           renderMessages(true); refreshConversations(); toast("Message deleted");
         }).catch(function (e) { toast(e.message); }); });
     }
+    if (act === "forward") { openForwardModal(msgId); return; }
+    if (act === "save") {
+      apiSaveToggle(msgId).then(function (r) {
+        msg.saved = r.saved;
+        renderMessages(true);
+        toast(r.saved ? "Saved — find it under the Saved button" : "Removed from saved");
+      }).catch(function (e) { toast(e.message); });
+      return;
+    }
+    if (act === "pin") {
+      var c = activeConv(); if (!c) return;
+      var target = c.pinnedMessageId === msgId ? null : msgId;
+      apiPinMessage(c.id, target).then(function () {
+        c.pinnedMessageId = target;
+        renderPinnedBar(); renderChatHead();
+        toast(target ? "Message pinned" : "Message unpinned");
+      }).catch(function (e) { toast(e.message); });
+      return;
+    }
+  }
+  function openForwardModal(msgId) {
+    S.forwardedMsgId = msgId;
+    var list = S.convs.filter(function (c) { return c.id !== S.activeId; });
+    $("#forwardList").innerHTML = list.length ? list.map(function (c) {
+      return '<button type="button" class="forward-row" data-forward-to="' + esc(c.id) + '">' +
+        convAvatarHTML(c, "small") + "<span>" + esc(c.name) + "</span></button>";
+    }).join("") : '<p class="hint">Start another chat first, then you can forward messages to it.</p>';
+    openModal("#forwardModal");
+  }
+  function copyText(text, doneMsg) {
+    var done = function () { toast(doneMsg); };
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); done(); }
+      catch (e) { toast("Copy this: " + text); }
+      ta.remove();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
+  }
+  function openSavedModal() {
+    openModal("#savedModal");
+    $("#savedList").innerHTML = '<p class="hint">Loading…</p>';
+    apiSaved().then(function (items) {
+      if (!items.length) {
+        $("#savedList").innerHTML = '<p class="hint">Nothing saved yet. Open any message’s menu (⋯) and tap <b>Save message</b> to keep it here.</p>';
+        return;
+      }
+      $("#savedList").innerHTML = items.map(function (it) {
+        var m = it.message, conv = it.conversation;
+        var sender = userById(m.senderId);
+        var text = m.deleted ? "Message deleted" : (m.poll ? ("Poll: " + m.poll.question) : (m.text || "Attachment"));
+        return '<button type="button" class="saved-row" data-saved-conv="' + esc(conv.id) + '" data-saved-msg="' + esc(m.id) + '">' +
+          '<span class="s-conv">' + esc(conv.name) + " · " + esc(sender ? sender.name : "") + " · " + timeFmt(m.ts, true) + "</span>" +
+          '<span class="s-text">' + esc(text) + "</span></button>";
+      }).join("");
+    }).catch(function (e) { $("#savedList").innerHTML = '<p class="hint">' + esc(e.message) + "</p>"; });
+  }
+  function renderPollOptions(count) {
+    var box = $("#pollOptions");
+    if (!box) return;
+    var current = $$(".poll-option-input", box).map(function (i) { return i.value; });
+    var n = Math.max(2, Math.min(6, count || current.length || 2));
+    var html = "";
+    for (var i = 0; i < n; i++) {
+      html += '<div style="display:flex;gap:.5rem;margin-bottom:.5rem"><input class="poll-option-input" type="text" maxlength="80" placeholder="Option ' + (i + 1) + '" value="' + esc(current[i] || "") + '" style="flex:1">' +
+        (n > 2 ? '<button type="button" class="icon-btn" data-remove-opt aria-label="Remove option">✕</button>' : "") + "</div>";
+    }
+    box.innerHTML = html;
+    var add = $("#pollAddOptionBtn");
+    if (add) add.style.display = n >= 6 ? "none" : "";
+  }
+  function openPollModal() {
+    if (!serverMode()) { toast("Polls need the Pulse server running."); return; }
+    $("#pollQuestion").value = "";
+    renderPollOptions(2);
+    openModal("#pollModal");
+    setTimeout(function () { $("#pollQuestion").focus(); }, 60);
+  }
+  function compressImageToDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          var max = 512, w = img.width, h = img.height;
+          var scale = Math.min(1, max / Math.max(w, h));
+          var canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(w * scale));
+          canvas.height = Math.max(1, Math.round(h * scale));
+          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL("image/jpeg", 0.82));
+        };
+        img.onerror = reject;
+        img.src = String(reader.result);
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+  /* ----- @mentions autocomplete (groups) ----- */
+  function mentionState() {
+    if (!S.mention) S.mention = { candidates: [], index: 0, start: -1, query: "" };
+    return S.mention;
+  }
+  function hideMentionBox() {
+    var b = $("#mentionBox");
+    if (b) { b.hidden = true; b.innerHTML = ""; }
+    var st = mentionState(); st.candidates = []; st.index = 0; st.start = -1;
+  }
+  function updateMentionBox(ta) {
+    var c = activeConv();
+    if (!c) { hideMentionBox(); return; }
+    var pos = ta.selectionStart || ta.value.length;
+    var before = ta.value.slice(0, pos);
+    var st = mentionState();
+    var box = $("#mentionBox");
+    // custom-emoji autocomplete: :name
+    var cm = before.match(/(?:^|\s):([a-z0-9_]{0,24})$/i);
+    if (cm && (S.customEmoji || []).length) {
+      var eq = cm[1].toLowerCase();
+      st.kind = "emoji";
+      st.start = pos - cm[1].length - 1;
+      st.query = cm[1];
+      st.candidates = S.customEmoji.filter(function (e) {
+        return !eq || e.name.indexOf(eq) === 0 || e.name.indexOf(eq) >= 0;
+      }).slice(0, 6);
+      if (!st.candidates.length) { hideMentionBox(); return; }
+      if (st.index >= st.candidates.length) st.index = 0;
+      box.innerHTML = st.candidates.map(function (e2, i) {
+        return '<button type="button" data-emoji-mention="' + esc(e2.name) + '" class="' + (i === st.index ? "sel" : "") + '">' +
+          '<img class="custemoji" src="' + esc(e2.dataUrl) + '" alt="">' +
+          "<span><b>:" + esc(e2.name) + ":</b></span></button>";
+      }).join("");
+      box.hidden = false;
+      return;
+    }
+    if (c.type !== "group") { hideMentionBox(); return; }
+    var m = before.match(/(?:^|\s)@([A-Za-z0-9_.]*)$/);
+    if (!m) { hideMentionBox(); return; }
+    var q = m[1].toLowerCase();
+    st.kind = "mention";
+    st.start = pos - m[1].length - 1;
+    st.query = m[1];
+    st.candidates = (c.members || []).filter(function (u) {
+      if (S.me && u.id === S.me.id) return false;
+      return !q || u.username.toLowerCase().indexOf(q) === 0 || u.name.toLowerCase().indexOf(q) >= 0;
+    }).slice(0, 6);
+    if (!st.candidates.length) { hideMentionBox(); return; }
+    if (st.index >= st.candidates.length) st.index = 0;
+    box.innerHTML = st.candidates.map(function (u, i) {
+      return '<button type="button" data-mention="' + esc(u.username) + '" class="' + (i === st.index ? "sel" : "") + '">' +
+        avatarHTML({ name: u.name, color: u.color, emoji: u.avatar, size: "small", online: !!u.online, status: u.status }) +
+        "<span><b>" + esc(u.name) + (u.statusText ? ' · <span class="hint">' + esc(u.statusText) + "</span>" : "") + '</b> <span class="hint">@' + esc(u.username) + "</span></span></button>";
+    }).join("");
+    box.hidden = false;
+  }
+  function applyEmojiMention(name) {
+    var ta = $("#composerInput");
+    var st = mentionState();
+    if (st.start < 0) { hideMentionBox(); return; }
+    var pos = ta.selectionStart || ta.value.length;
+    var insert = ":" + name + ": ";
+    ta.value = ta.value.slice(0, st.start) + insert + ta.value.slice(pos);
+    var caret = st.start + insert.length;
+    ta.focus();
+    try { ta.setSelectionRange(caret, caret); } catch (e) {}
+    autoGrow(ta);
+    hideMentionBox();
+  }
+  function applyMention(username) {
+    var ta = $("#composerInput");
+    var st = mentionState();
+    if (st.start < 0) { hideMentionBox(); return; }
+    var pos = ta.selectionStart || ta.value.length;
+    var insert = "@" + username + " ";
+    ta.value = ta.value.slice(0, st.start) + insert + ta.value.slice(pos);
+    var caret = st.start + insert.length;
+    ta.focus();
+    try { ta.setSelectionRange(caret, caret); } catch (e) {}
+    autoGrow(ta);
+    hideMentionBox();
+  }
+  function mentionKeydown(e) {
+    var box = $("#mentionBox");
+    if (!box || box.hidden) return false;
+    var st = mentionState();
+    if (!st.candidates.length) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      st.index = (st.index + (e.key === "ArrowDown" ? 1 : -1) + st.candidates.length) % st.candidates.length;
+      $$("#mentionBox button").forEach(function (b, i) { b.classList.toggle("sel", i === st.index); });
+      return true;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      if (st.kind === "emoji") applyEmojiMention(st.candidates[st.index].name);
+      else applyMention(st.candidates[st.index].username);
+      return true;
+    }
+    if (e.key === "Escape") { e.preventDefault(); hideMentionBox(); return true; }
+    return false;
   }
   function doReact(msgId, emoji) {
     apiReact(msgId, emoji).then(function (m) {
@@ -1118,7 +1801,7 @@
         ? '<span class="check' + (S.groupSelected[u.id] ? " on" : "") + '">' + (S.groupSelected[u.id] ? "✓" : "") + "</span>"
         : '<span style="color:var(--accent);font-weight:700;font-size:.88rem">Chat →</span>';
       return '<button type="button" class="user-row" data-user="' + esc(u.id) + '">' +
-        avatarHTML({ name: u.name, color: u.color, emoji: u.avatar, online: !!u.online }) +
+        avatarHTML({ name: u.name, color: u.color, emoji: u.avatar, online: !!u.online, status: u.status }) +
         '<span class="meta"><b>' + esc(u.name) + '</b><span>@' + esc(u.username) + (u.bio ? " · " + esc(u.bio) : "") + (u.online ? " · online" : "") + "</span></span>" +
         right + "</button>";
     }).join("");
@@ -1139,7 +1822,7 @@
   function copyInviteLink() {
     var link = inviteLink();
     if (!link) {
-      toast("You're in offline demo mode. Start the server (python3 server.py), open the app, then share that address.");
+      toast("You're in on-device mode. Start the server (python3 server.py), open the app, then share that address.");
       return;
     }
     var done = function () { toast("Invite link copied — send it to a friend so they can create an account"); };
@@ -1182,13 +1865,28 @@
       '<p class="hint" style="margin:0">' + (isGroup ? members.length + " members" : esc((members.filter(function (u) { return S.me && u.id !== S.me.id; })[0] || {}).username ? "@" + members.filter(function (u) { return S.me && u.id !== S.me.id; })[0].username : "")) + "</p></div>";
     if (isGroup) {
       html += '<div class="field"><label for="renameInput">Group name</label><div style="display:flex;gap:.5rem"><input id="renameInput" type="text" maxlength="60" value="' + esc(c.name) + '" style="flex:1"><button class="btn btn-primary" id="renameBtn" type="button">Rename</button></div></div>';
+      html += '<div class="field"><label>Group photo</label><div style="display:flex;gap:.5rem;flex-wrap:wrap">' +
+        '<button class="btn btn-ghost" id="groupPhotoBtn" type="button">' + (c.photo ? "Change photo" : "Add photo") + "</button>" +
+        (c.photo ? '<button class="btn btn-ghost" id="removeGroupPhotoBtn" type="button">Remove photo</button>' : "") +
+        "</div></div>";
+      if (c.joinCode) {
+        var joinLink = inviteLink() + "?join=" + encodeURIComponent(c.joinCode);
+        html += '<div class="field"><label for="joinLinkInput">Invite link — anyone with it can join this group</label>' +
+          '<div style="display:flex;gap:.5rem"><input id="joinLinkInput" type="text" readonly value="' + esc(joinLink) + '" style="flex:1"><button class="btn btn-ghost" id="copyJoinBtn" type="button">Copy link</button></div></div>';
+      }
     }
+    html += '<div class="field"><label>Chat options (just for you)</label><div style="display:flex;gap:.5rem;flex-wrap:wrap">' +
+      '<button class="btn btn-ghost" type="button" data-pref="pinned">' + (c.pinned ? "Unpin chat" : "Pin chat") + "</button>" +
+      '<button class="btn btn-ghost" type="button" data-pref="archived">' + (c.archived ? "Unarchive" : "Archive") + "</button>" +
+      '<button class="btn btn-ghost" type="button" data-pref="muted">' + (c.muted ? "Unmute" : "Mute notifications") + "</button></div></div>";
     html += "<h4 style=\"margin:1.1rem 0 .5rem\">People (" + members.length + ")</h4>" +
       members.map(function (u) {
         var isMe = S.me && u.id === S.me.id;
-        return '<div class="member-row">' + avatarHTML({ name: u.name, color: u.color, emoji: u.avatar, size: "small", online: !!u.online }) +
+        var canKick = isGroup && S.me && c.createdBy === S.me.id && !isMe;
+        return '<div class="member-row">' + avatarHTML({ name: u.name, color: u.color, emoji: u.avatar, size: "small", online: !!u.online, status: u.status }) +
           '<span class="meta"><b>' + esc(u.name) + (isMe ? " (you)" : "") + '</b><span>@' + esc(u.username) + (u.bio ? " · " + esc(u.bio) : "") + "</span></span>" +
-          '<span class="hint">' + esc(isMe ? "" : lastSeenText(u)) + "</span></div>";
+          (canKick ? '<button type="button" class="kick-btn" data-kick="' + esc(u.id) + '">Remove</button>'
+                     : '<span class="hint">' + esc(isMe ? "" : lastSeenText(u)) + "</span>") + "</div>";
       }).join("");
     if (othersToAdd.length) {
       html += '<div class="field" style="margin-top:1rem"><label for="addMemberSelect">Add someone</label><div style="display:flex;gap:.5rem">' +
@@ -1229,12 +1927,31 @@
     $("#profileName").value = S.me.name;
     $("#profileUsername").value = "@" + S.me.username;
     $("#profileBio").value = S.me.bio || "";
+    var pStatus = $("#profileStatus"); if (pStatus) pStatus.value = S.me.status || "online";
+    var pStatusText = $("#profileStatusText"); if (pStatusText) pStatusText.value = S.me.statusText || "";
     $("#profileNewPw").value = ""; $("#profileCurPw").value = ""; $("#profileCurPwField").hidden = true;
     S.profileColor = S.me.color || PALETTE[0];
     renderSwatches();
     updateProfilePreview();
     $("#muteSwitch").checked = S.muted;
     $("#notifSwitch").checked = ("Notification" in window) && Notification.permission === "granted";
+    var ps = $("#pushStatus");
+    if (ps) {
+      if (!("Notification" in window) || !("PushManager" in window)) {
+        ps.textContent = "This browser doesn't support push here. Push needs an HTTPS site (or localhost) in Chrome, Edge, Firefox or Safari.";
+      } else if (!serverMode()) {
+        ps.textContent = "Run the Pulse server (python3 server.py) to enable push notifications.";
+      } else if (Notification.permission === "granted") {
+        ps.textContent = "Push is allowed in this browser. Tap the button above to (re)connect this device.";
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+            if (sub) ps.textContent = "Push notifications are ON for this browser ✓";
+          }).catch(function () {});
+        }
+      } else {
+        ps.textContent = "Push alerts arrive even when Pulse is closed. Needs HTTPS (or localhost) and your permission.";
+      }
+    }
     applyTheme(currentTheme());
   }
   function renderSwatches() {
@@ -1276,9 +1993,24 @@
     $("#offlineBanner").hidden = S.mode !== "local";
     renderMyBits();
     if (S.mode === "local") connectLocal(); else connectEvents();
+    maybeEnablePushSilent();
+    loadCustomEmoji();
     return apiUsers("").then(function () { return refreshConversations(); }).then(function (convs) {
       renderConversations();
-      if (window.innerWidth > 840 && convs.length) openConversation(convs[0].id);
+      var params = new URLSearchParams(location.search);
+      var joinCode = params.get("join");
+      var wantConv = params.get("conv");
+      if (S.mode === "server" && joinCode) {
+        try { history.replaceState({}, "", "/app"); } catch (e) {}
+        return apiJoinCode(joinCode).then(function (conv) {
+          return refreshConversations().then(function () { openConversation(conv.id); toast("Joined " + (conv.name || "the group") + " ✓"); return convs; });
+        }).catch(function (err) { toast(err.message || "That invite link didn't work."); return convs; });
+      }
+      if (wantConv && convs.some(function (c) { return c.id === wantConv; })) {
+        openConversation(wantConv);
+      } else if (window.innerWidth > 840 && convs.length) {
+        openConversation(convs[0].id);
+      }
       return convs;
     }).catch(function () { renderConversations(); });
   }
@@ -1310,6 +2042,146 @@
       var b = e.target.closest("[data-conv]");
       if (b) openConversation(b.getAttribute("data-conv"));
     });
+    bind("#archivedBtn", "click", function () {
+      S.showArchived = !S.showArchived;
+      renderConversations();
+    });
+    bind("#savedBtn", "click", openSavedModal);
+    bind("#savedList", "click", function (e) {
+      var b = e.target.closest("[data-saved-conv]");
+      if (!b) return;
+      $("#savedModal").hidden = true;
+      openConversation(b.getAttribute("data-saved-conv")).then(function () {
+        setTimeout(function () { scrollToMessage(b.getAttribute("data-saved-msg")); }, 120);
+      });
+    });
+    bind("#voiceCallBtn", "click", function () { startCall("audio"); });
+    bind("#videoCallBtn", "click", function () { startCall("video"); });
+    bind("#pollBtn", "click", openPollModal);
+    bind("#pollAddOptionBtn", "click", function () {
+      renderPollOptions($$(".poll-option-input").length + 1);
+    });
+    bind("#pollOptions", "click", function (e) {
+      if (e.target.closest("[data-remove-opt]")) renderPollOptions($$(".poll-option-input").length - 1);
+    });
+    bind("#createPollBtn", "click", function () {
+      var c = activeConv(); if (!c) return;
+      var question = $("#pollQuestion").value.trim();
+      var options = $$(".poll-option-input").map(function (i) { return i.value.trim(); }).filter(Boolean);
+      if (!question) { toast("A poll needs a question."); return; }
+      if (options.length < 2) { toast("Add at least two options."); return; }
+      apiPoll(c.id, question, options).then(function (m) {
+        if (!S.messages.some(function (x) { return x.id === m.id; })) { S.messages.push(m); S.messages.sort(function (a, b) { return a.ts - b.ts; }); }
+        renderMessages(false);
+        refreshConversations();
+        $("#pollModal").hidden = true;
+        toast("Poll created ✓");
+      }).catch(function (err) { toast(err.message); });
+    });
+    bind("#forwardList", "click", function (e) {
+      var b = e.target.closest("[data-forward-to]");
+      if (!b || !S.forwardedMsgId) return;
+      apiForward(S.forwardedMsgId, b.getAttribute("data-forward-to")).then(function () {
+        $("#forwardModal").hidden = true;
+        toast("Forwarded ✓");
+      }).catch(function (err) { toast(err.message); });
+    });
+    bind("#pinnedBar", "click", function (e) {
+      var id = e.currentTarget.getAttribute("data-pinmsg");
+      if (id) scrollToMessage(id);
+    });
+    bind("#mentionBox", "mousedown", function (e) {
+      var eb = e.target.closest("[data-emoji-mention]");
+      if (eb) { e.preventDefault(); applyEmojiMention(eb.getAttribute("data-emoji-mention")); return; }
+      var b = e.target.closest("[data-mention]");
+      if (b) { e.preventDefault(); applyMention(b.getAttribute("data-mention")); }
+    });
+    bind("#acceptCallBtn", "click", acceptIncomingCall);
+    bind("#declineCallBtn", "click", declineIncomingCall);
+    bind("#endCallBtn", "click", endActiveCall);
+    bind("#muteCallBtn", "click", function (e) {
+      if (!S.call || !S.call.stream) return;
+      var track = S.call.stream.getAudioTracks()[0];
+      if (!track) return;
+      track.enabled = !track.enabled;
+      e.currentTarget.classList.toggle("off", !track.enabled);
+      toast(track.enabled ? "Microphone on" : "Microphone muted");
+    });
+    bind("#shareCallBtn", "click", function (e) {
+      var call = S.call;
+      if (!call || !call.pc) return;
+      if (call.sharing) { stopShare(); toast("Screen share stopped"); return; }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        toast("Screen sharing isn't supported in this browser."); return;
+      }
+      navigator.mediaDevices.getDisplayMedia({ video: true }).then(function (dstream) {
+        var track = dstream.getVideoTracks()[0];
+        if (!track) return;
+        var sender = call.pc.getSenders().filter(function (s) { return s.track && s.track.kind === "video"; })[0];
+        if (!sender) {
+          dstream.getTracks().forEach(function (t) { t.stop(); });
+          toast("Start a video call first, then share your screen."); return;
+        }
+        call.camTrack = sender.track;
+        return sender.replaceTrack(track).then(function () {
+          call.sharing = true; call.shareStream = dstream;
+          $("#localVideo").srcObject = dstream;
+          e.currentTarget.classList.add("off");
+          e.currentTarget.title = "Stop sharing";
+          $("#callStatus").textContent = "Sharing your screen";
+          track.onended = function () { stopShare(); toast("Screen share stopped"); };
+        });
+      }).catch(function () { toast("Screen share was cancelled."); });
+    });
+    bind("#camCallBtn", "click", function (e) {
+      if (!S.call || !S.call.stream) return;
+      var track = S.call.stream.getVideoTracks()[0];
+      if (!track) return;
+      track.enabled = !track.enabled;
+      e.currentTarget.classList.toggle("off", !track.enabled);
+      toast(track.enabled ? "Camera on" : "Camera off");
+    });
+    bind("#groupPhotoInput", "change", function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      var c = activeConv();
+      if (!file || !c) return;
+      compressImageToDataUrl(file).then(function (dataUrl) {
+        return apiGroupPhoto(c.id, dataUrl);
+      }).then(function (conv) {
+        var i = S.convs.findIndex(function (x) { return x.id === conv.id; });
+        if (i >= 0) S.convs[i] = conv;
+        $("#infoModal").hidden = true;
+        renderConversations(); renderChatHead();
+        toast("Group photo updated ✓");
+      }).catch(function (err) { toast(err.message || "Couldn't set that photo."); });
+    });
+    bind("#emojiFile", "change", function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      var name = (file.name || "").replace(/\.[^.]*$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 24);
+      if (name.length < 2) name = "emoji" + (Date.now() % 10000);
+      compressEmojiToDataUrl(file).then(function (dataUrl) {
+        return apiEmojiAdd(name, dataUrl);
+      }).then(function (em) {
+        S.customEmoji.push(em);
+        renderEmojiGrid();
+        toast("Added :" + em.name + ": — type :" + em.name + ": in any chat");
+      }).catch(function (err) { toast(err.message || "Couldn't add that emoji."); });
+    });
+    bind("#pushBtn", "click", function () {
+      var st = $("#pushStatus");
+      if (st) st.textContent = "Setting up push…";
+      apiPushSubscribe().then(function () {
+        if (st) st.textContent = "Push notifications are on for this browser — you'll get alerts even when Pulse is closed.";
+        var sw = $("#notifSwitch"); if (sw) sw.checked = true;
+        toast("Push notifications on ✓");
+      }).catch(function (err) {
+        if (st) st.textContent = err.message;
+        toast(err.message);
+      });
+    });
     bind("#backBtn", "click", closeChatMobile);
     function openInfo() {
       apiUsers("").then(function () { renderInfoModal(); openModal("#infoModal"); });
@@ -1330,6 +2202,45 @@
         var uidAdd = $("#addMemberSelect").value;
         apiAddMember(c.id, uidAdd).then(function () { renderInfoModal(); refreshConversations(); toast("Person added ✓"); })
           .catch(function (err) { toast(err.message); });
+      }
+      var prefBtn = e.target.closest("[data-pref]");
+      if (prefBtn) {
+        var key = prefBtn.getAttribute("data-pref");
+        var patch = {};
+        patch[key] = !c[key];
+        apiPref(c.id, patch).then(function (conv) {
+          var i = S.convs.findIndex(function (x) { return x.id === conv.id; });
+          if (i >= 0) S.convs[i] = conv;
+          renderInfoModal(); renderConversations(); renderChatHead();
+          toast(key === "pinned" ? (conv.pinned ? "Chat pinned ✓" : "Chat unpinned")
+            : key === "archived" ? (conv.archived ? "Chat archived" : "Chat unarchived ✓")
+            : (conv.muted ? "Notifications muted for this chat" : "Notifications back on ✓"));
+        }).catch(function (err) { toast(err.message); });
+        return;
+      }
+      var kickBtn = e.target.closest("[data-kick]");
+      if (kickBtn) {
+        var kickId = kickBtn.getAttribute("data-kick");
+        var person = (c.members || []).filter(function (u) { return u.id === kickId; })[0];
+        confirmDialog("Remove " + (person ? person.name : "this person") + "?", "They'll no longer see this group's messages.").then(function (ok) {
+          if (!ok) return;
+          apiKick(c.id, kickId).then(function () { renderInfoModal(); refreshConversations(); renderChatHead(); toast("Removed ✓"); })
+            .catch(function (err) { toast(err.message); });
+        });
+        return;
+      }
+      if (e.target.id === "copyJoinBtn") {
+        var jl = $("#joinLinkInput");
+        copyText(jl ? jl.value : "", "Group invite link copied — share it so anyone can join");
+      }
+      if (e.target.id === "groupPhotoBtn") { $("#groupPhotoInput").click(); }
+      if (e.target.id === "removeGroupPhotoBtn") {
+        apiGroupPhoto(c.id, "").then(function (conv) {
+          var i = S.convs.findIndex(function (x) { return x.id === conv.id; });
+          if (i >= 0) S.convs[i] = conv;
+          renderInfoModal(); renderConversations(); renderChatHead();
+          toast("Group photo removed");
+        }).catch(function (err) { toast(err.message); });
       }
       if (e.target.id === "deleteConvBtn") {
         var isGroup = c.type === "group", mine = S.me && c.createdBy === S.me.id;
@@ -1360,14 +2271,29 @@
     });
 
     var ta = $("#composerInput");
-    ta.addEventListener("input", function () { autoGrow(ta); maybeSendTyping(); });
+    ta.addEventListener("input", function () { autoGrow(ta); maybeSendTyping(); updateMentionBox(ta); });
+    ta.addEventListener("click", function () { updateMentionBox(ta); });
     ta.addEventListener("keydown", function (e) {
+      if (mentionKeydown(e)) return;
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendCurrent(); }
     });
     bind("#sendBtn", "click", sendCurrent);
     bind("#cancelReplyBtn", "click", function () { setReply(null); });
     bind("#emojiBtn", "click", function () { toggleEmojiPanel("composer", null); });
     bind("#emojiPanel", "click", function (e) {
+      if (e.target.closest("[data-upload-emoji]")) { $("#emojiFile").click(); return; }
+      var cb = e.target.closest("[data-custom-emoji]");
+      if (cb) {
+        var token = ":" + cb.getAttribute("data-custom-emoji") + ":";
+        if (S.emojiTarget === "react" && S.reactMsgId) {
+          doReact(S.reactMsgId, token);
+          $("#emojiPanel").hidden = true; S.reactMsgId = null;
+        } else {
+          insertAtCursor(ta, token + " ");
+          updateMentionBox(ta);
+        }
+        return;
+      }
       var b = e.target.closest("[data-emoji]");
       if (!b) return;
       var em = b.getAttribute("data-emoji");
@@ -1391,6 +2317,14 @@
     bind("#micBtn", "click", toggleRecording);
 
     bind("#messages", "click", function (e) {
+      var vote = e.target.closest("[data-vote]");
+      if (vote) {
+        apiVote(vote.getAttribute("data-msg"), parseInt(vote.getAttribute("data-vote"), 10)).then(function (m) {
+          for (var i = 0; i < S.messages.length; i++) if (S.messages[i].id === m.id) S.messages[i] = m;
+          renderMessages(true);
+        }).catch(function (err) { toast(err.message); });
+        return;
+      }
       var chip = e.target.closest("[data-react]");
       if (chip) { doReact(chip.getAttribute("data-msg"), chip.getAttribute("data-react")); return; }
       var actBtn = e.target.closest("[data-act]");
@@ -1430,7 +2364,7 @@
       if (e.key !== "Escape") return;
       closeContext();
       $("#lightbox").hidden = true;
-      ["#usersModal", "#groupModal", "#profileModal", "#infoModal", "#searchModal", "#editModal"].forEach(function (sel) { $(sel).hidden = true; });
+      ["#usersModal", "#groupModal", "#profileModal", "#infoModal", "#searchModal", "#editModal", "#pollModal", "#forwardModal", "#savedModal"].forEach(function (sel) { $(sel).hidden = true; });
     });
 
     // generic modal close buttons + overlay clicks
@@ -1491,7 +2425,9 @@
         name: $("#profileName").value.trim(),
         bio: $("#profileBio").value.trim(),
         avatar: "",
-        color: S.profileColor
+        color: S.profileColor,
+        status: ($("#profileStatus") || {}).value || "online",
+        statusText: (($("#profileStatusText") || {}).value || "").trim()
       };
       if (!patch.name) { toast("Display name can't be empty."); return; }
       var newPw = $("#profileNewPw").value;
@@ -1549,14 +2485,6 @@
       p.then(function (d) { btn.disabled = false; return enterApp(d.user); })
         .catch(function (err) { btn.disabled = false; showAuthError(err.message || "Something went wrong."); });
     });
-    bind("#demoBtn", "click", function () {
-      $("#authError").hidden = true;
-      apiDemoLogin().then(function (d) { return enterApp(d.user); })
-        .catch(function (err) {
-          showAuthError(err.message + " (Demo account: username “demo”, password “demo1234”.)");
-        });
-    });
-
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden && S.me) refreshConversations();
     });
@@ -1568,7 +2496,7 @@
     if (dot) dot.className = "dot " + (ok ? "on" : "off");
     if (txt) txt.textContent = ok
       ? "Connected — chats sync across all your devices ✓"
-      : "No server found — offline demo mode (saved on this device)";
+      : "No server found — on-device mode (saved on this device only)";
   }
   function init() {
     var savedTheme = null;
@@ -1581,9 +2509,6 @@
       var mic = $("#micBtn");
       if (mic) mic.title = "Voice notes need a browser with MediaRecorder — you can attach an audio file instead";
     }
-    var params = new URLSearchParams(location.search);
-    var wantDemo = params.get("demo") === "1";
-
     function startLocal() {
       S.mode = "local";
       setServerStatus(false);
@@ -1595,13 +2520,6 @@
       showAuthView();
       return Promise.resolve(null);
     }
-    function maybeAutoDemo() {
-      if (wantDemo && (!S.me || S.me.username !== "demo")) {
-        try { history.replaceState({}, "", "/app"); } catch (e) {}
-        apiDemoLogin().then(function (d) { return enterApp(d.user); }).catch(function () {});
-      }
-    }
-
     if (/^https?:$/.test(location.protocol)) {
       fetchWithTimeout(location.origin + "/api/health", 2200).then(function (res) {
         if (!res.ok) throw new Error("no api");
@@ -1609,15 +2527,15 @@
         setServerStatus(true);
         if (S.token) {
           return apiMe().then(function (d) { return enterApp(d.user); })
-            .catch(function () { S.token = ""; try { localStorage.removeItem("pulse_token"); } catch (e) {} showAuthView(); maybeAutoDemo(); });
+            .catch(function () { S.token = ""; try { localStorage.removeItem("pulse_token"); } catch (e) {} showAuthView(); });
         }
-        showAuthView(); maybeAutoDemo();
+        showAuthView();
         return null;
       }).catch(function () {
-        startLocal().then(maybeAutoDemo);
+        startLocal();
       });
     } else {
-      startLocal().then(maybeAutoDemo);
+      startLocal();
     }
   }
 
