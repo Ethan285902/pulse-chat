@@ -25,6 +25,11 @@ var payloadFS embed.FS
 
 const runtimeVersion = "v3"
 
+// appVersion is included for parity with desktop_app.py (APP_VERSION);
+// the Python app reports its own version to GitHub when checking for
+// updates, and uses PULSE_LAUNCHER_EXE to swap this executable in place.
+const appVersion = "1.1.0"
+
 func fail(logf *os.File, format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
 	fmt.Fprintln(os.Stderr, msg)
@@ -92,7 +97,10 @@ func main() {
 
 	cmd := exec.Command(pythonExe, script)
 	cmd.Dir = filepath.Join(dir, "app")
-	cmd.Env = os.Environ()
+	selfExe, _ := os.Executable()
+	cmd.Env = append(os.Environ(),
+		"PULSE_LAUNCHER_EXE="+selfExe,
+		"PULSE_APP_VERSION="+appVersion)
 	cmd.Stdin = nil
 	cmd.Stdout = logf
 	cmd.Stderr = logf

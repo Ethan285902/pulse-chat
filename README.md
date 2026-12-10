@@ -81,6 +81,15 @@ stored locally per computer.
   publish a Release with `Pulse-macOS.zip` and `Pulse.exe` attached.
 - Builds are **unsigned**: macOS may require right-click → Open the first
   time (Gatekeeper), and Windows SmartScreen → *More info → Run anyway*.
+- **Auto-update:** the desktop apps check GitHub Releases on launch (and
+  every 6 hours while running). When a new version exists they download it
+  in the background and show an *Install & restart* banner — one click swaps
+  the app in place and relaunches, keeping all your chats. No re-downloading
+  from GitHub. (Set `PULSE_NO_UPDATE=1` to disable.) Web/PWA installs update
+  automatically through the service worker. To ship an update: bump
+  `APP_VERSION` in `desktop_app.py`, `appVersion` in `windows-launcher/main.go`
+  and `runtimeVersion` there, rebuild, and publish a new Release with both
+  `Pulse-macOS.zip` and `Pulse.exe` attached.
 - **Windows `.exe` without a Windows machine:** `windows-launcher/main.go`
   is a tiny Go launcher that embeds an embeddable CPython + pywebview +
   the Pulse files, extracts them on first run, and starts the app — so

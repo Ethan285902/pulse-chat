@@ -414,9 +414,12 @@ def _purge_demo_people():
         for bid in bad_ids:
             per_user.pop(bid, None)
     for uid_ in list(DB.get("saved", {})):
-        DB["saved"][uid_] = [x for x in DB["saved"][uid_] if x in msg_ids]
-    for tok, tid in list(DB.get("sessions", {}).items()):
-        if tid in bad_ids:
+        DB["saved"][uid_] = [x for x in DB["saved"][uid_]
+                             if (x.get("id") if isinstance(x, dict) else x) in msg_ids]
+    for tok, sess in list(DB.get("sessions", {}).items()):
+        # sessions are stored as {token_hash: {"userId": ..., ...}} dicts
+        sess_uid = sess.get("userId") if isinstance(sess, dict) else sess
+        if sess_uid in bad_ids:
             del DB["sessions"][tok]
     for c in DB["conversations"]:
         if c.get("pinnedMessageId") not in msg_ids:
