@@ -41,6 +41,11 @@ DB = {"users": [], "conversations": [], "messages": [], "sessions": {}, "reads":
 
 CALLS = {}  # callId -> {id, kind, callerId, calleeId, convId, state, createdAt} (in-memory only)
 
+# Set by desktop_app.py (desktop builds only, env PULSE_DESKTOP=1): a
+# zero-arg callable that applies a downloaded update. The desktop
+# window's "Install & restart" button POSTs to /api/desktop/apply-update.
+DESKTOP_APPLY_UPDATE = None
+
 
 def now_ms():
     return int(time.time() * 1000)
@@ -1031,6 +1036,20 @@ class Handler(BaseHTTPRequestHandler):
             save_db()
             self.send_json(200, {"ok": True}, [self.clear_cookie()])
             return True
+
+        # ----- desktop-shell endpoint (desktop builds only) -----
+        # No session auth: this server is bound to 127.0.0.1 inside the
+        # desktop app, and the endpoint only exists when PULSE_DESKTOP=1.
+        if path == "/api/desktop/apply-update":
+            if os.environ.get("PULSE_DESKTOP") != "1" or not DESKTOP_APPLY_UPDATE:
+                self.send_json(404, {"error": "Not found."}); return True
+            if method != "POST":
+                self.send_json(405, {"error": "Method not allowed."}); return True
+            try:
+                result = DESKTOP_APPLY_UPDATE()
+            except Exception as exc:
+                self.send_json(200, {"result": "failed: %s" % exc}); return True
+            self.send_json(200, {"result": result}); return True
 
         # ----- everything below needs a logged-in user -----
         me = self.require_auth(query)

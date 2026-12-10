@@ -70,8 +70,12 @@ Installed, Pulse opens full-screen like a native app, stays signed in, and its s
 ## Desktop apps (actual Mac/Windows installers)
 
 Pulse also ships as a real desktop app: `desktop_app.py` embeds the server
-and opens it in a native window (via pywebview) — no browser needed, chats
-stored locally per computer.
+and opens it in its own native window (Qt WebEngine's bundled Chromium on
+Windows, pywebview/WKWebView on macOS) — no browser needed, no Edge/Chrome
+tab, chats stored locally per computer. The Windows build bundles
+everything it needs (Python + Chromium + MSVC runtime DLLs), so it works
+on a stock laptop with nothing else installed; the download is large
+(~300 MB) because of that.
 
 - **Build it yourself:** `pip install -r requirements-desktop.txt && python3 build_desktop.py`
   → macOS `dist/Pulse.app`, Windows `dist/Pulse.exe`, Linux `dist/Pulse`.
@@ -91,10 +95,13 @@ stored locally per computer.
   and `runtimeVersion` there, rebuild, and publish a new Release with both
   `Pulse-macOS.zip` and `Pulse.exe` attached.
 - **Windows `.exe` without a Windows machine:** `windows-launcher/main.go`
-  is a tiny Go launcher that embeds an embeddable CPython + pywebview +
-  the Pulse files, extracts them on first run, and starts the app — so
-  `GOOS=windows go build` can be cross-compiled from any OS. The shipped
-  `Pulse.exe` (see Releases) was built that way.
+  is a tiny Go launcher that embeds an embeddable CPython + PySide6/Qt
+  WebEngine (a bundled Chromium) + the MSVC runtime DLLs + the Pulse
+  files, extracts them on first run, and starts the app with no console
+  window — so `GOOS=windows go build` can be cross-compiled from any OS.
+  The shipped `Pulse.exe` (see Releases) was built that way. Note: use
+  PySide6 **6.8.x** wheels for the payload (6.12 split WebEngine into a
+  separate `PySide6-WebEngine` package).
 
 ## Putting it online (share it with friends anywhere)
 

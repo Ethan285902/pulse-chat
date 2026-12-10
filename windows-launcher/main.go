@@ -3,11 +3,12 @@
 // Pulse for Windows launcher.
 //
 // This tiny native program embeds the full Pulse runtime (an
-// embeddable CPython 3.12 for Windows + pywebview + the Pulse app
-// files). On first run it extracts the payload to
+// embeddable CPython 3.12 for Windows + PySide6/Qt WebEngine — a
+// bundled Chromium — + the MSVC runtime DLLs + the Pulse app files).
+// On first run it extracts the payload to
 // %LOCALAPPDATA%\Pulse\runtime-<version> and then starts
-// desktop_app.py with the embedded python.exe, which opens Pulse
-// in a native window (falling back to the default browser).
+// desktop_app.py with the embedded python.exe (hidden console),
+// which opens Pulse in its own native window.
 //
 // Bump runtimeVersion whenever the payload changes so existing
 // installs re-extract instead of reusing a stale copy.
@@ -27,12 +28,12 @@ import (
 //go:embed all:payload
 var payloadFS embed.FS
 
-const runtimeVersion = "v5"
+const runtimeVersion = "v6"
 
 // appVersion is included for parity with desktop_app.py (APP_VERSION);
 // the Python app reports its own version to GitHub when checking for
 // updates, and uses PULSE_LAUNCHER_EXE to swap this executable in place.
-const appVersion = "1.1.0"
+const appVersion = "1.2.0"
 
 var (
 	user32          = syscall.NewLazyDLL("user32.dll")
@@ -71,11 +72,6 @@ func fail(logf *os.File, format string, args ...interface{}) {
 // runtimeComplete checks a few sentinel files so a half-finished first
 // extraction (crash, antivirus) is detected and redone instead of
 // launching a broken runtime.
-func isDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
-}
-
 func runtimeComplete(dir string) bool {
 	for _, rel := range []string{
 		"python.exe",
@@ -83,8 +79,9 @@ func runtimeComplete(dir string) bool {
 		"python312._pth",
 		filepath.Join("app", "desktop_app.py"),
 		filepath.Join("app", "server.py"),
-		filepath.Join("Lib", "site-packages", "webview", "__init__.py"),
-		filepath.Join("dotnet", "dotnet.exe"),
+		filepath.Join("Lib", "site-packages", "PySide6", "__init__.py"),
+		filepath.Join("Lib", "site-packages", "PySide6", "QtWebEngineProcess.exe"),
+		filepath.Join("Lib", "site-packages", "PySide6", "QtWebEngineWidgets.pyd"),
 	} {
 		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
 			return false
@@ -165,11 +162,6 @@ func main() {
 	cmd.Env = append(os.Environ(),
 		"PULSE_LAUNCHER_EXE="+selfExe,
 		"PULSE_APP_VERSION="+appVersion)
-	// Bundle a .NET runtime so pythonnet (used by pywebview for the
-	// native window) can load CoreCLR on machines that don't have one.
-	if dotnetRoot := filepath.Join(dir, "dotnet"); isDir(dotnetRoot) {
-		cmd.Env = append(cmd.Env, "DOTNET_ROOT="+dotnetRoot)
-	}
 	cmd.Stdin = nil
 	cmd.Stdout = logf
 	cmd.Stderr = logf

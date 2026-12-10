@@ -2,8 +2,11 @@
 """Pulse desktop app entry point.
 
 Starts the Pulse server (server.py) on a free localhost port inside this
-process, then opens it in a native desktop window via pywebview. If
-pywebview is unavailable, falls back to the default browser.
+process, then opens it in a native desktop window: Qt WebEngine (a
+bundled Chromium) on Windows, pywebview elsewhere. If the native
+window is unavailable it falls back to the default browser — except
+on Windows, where a failed window shows an error dialog instead of
+opening Edge/Chrome.
 
 Data (accounts + messages) is stored in a per-user app-data folder:
   macOS:   ~/Library/Application Support/Pulse/data.json
@@ -28,7 +31,7 @@ import webbrowser
 import zipfile
 
 APP_NAME = "Pulse"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 UPDATE_REPO = os.environ.get("PULSE_UPDATE_REPO", "Ethan285902/pulse-chat")
 _LOG_PATH = None
 
@@ -277,7 +280,9 @@ def _banner_js(message, button_label):
         "b.style.cssText='background:#4f46e5;color:#fff;border:0;border-radius:9px;"
         "padding:.45rem .8rem;font-weight:700;cursor:pointer';"
         "b.onclick=function(){ b.textContent='Updating…'; b.disabled=true;"
-        " try{ pywebview.api.apply_update(); }catch(e){} };"
+        " try{ if(window.pywebview && pywebview.api && pywebview.api.apply_update){ pywebview.api.apply_update(); }"
+        " else { fetch('/api/desktop/apply-update',{method:'POST'}); } }"
+        "catch(e){ try{ fetch('/api/desktop/apply-update',{method:'POST'}); }catch(_){} } };"
         "var x=document.createElement('button'); x.textContent='Later';"
         "x.style.cssText='background:transparent;color:#c7c7e0;border:0;cursor:pointer';"
         "x.onclick=function(){ bar.remove(); };"
@@ -341,6 +346,117 @@ def _update_loop(api, get_window):
         time.sleep(6 * 3600)
 
 
+def _show_error_dialog(message):
+    """Best-effort native error box (Windows MessageBox via ctypes).
+
+    The desktop app runs with no console window, so a plain print is
+    invisible to the user. If the dialog can't be shown, the message
+    is still in pulse.log."""
+    try:
+        if sys.platform.startswith("win"):
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, message, APP_NAME, 0x10)  # MB_ICONERROR
+            return
+    except Exception:
+        pass
+    try:
+        import tkinter
+        from tkinter import messagebox
+
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showerror(APP_NAME, message)
+        root.destroy()
+    except Exception:
+        pass
+
+
+def run_qt_window(url, api):
+    """Windows native window via Qt WebEngine (a bundled Chromium).
+
+    pywebview on Windows depends on pythonnet/.NET + the WebView2
+    runtime being present on the user's machine, which stock laptops
+    often lack (the window then fails and the app fell back to the
+    default browser). Qt WebEngine ships its own Chromium, so the
+    window works anywhere the MSVC runtime DLLs (bundled) load.
+    Imports are dynamic so the macOS build (pywebview/WKWebView)
+    doesn't pull PySide6 in.
+    """
+    import importlib
+
+    qt_widgets = importlib.import_module("PySide6.QtWidgets")
+    qt_core = importlib.import_module("PySide6.QtCore")
+    qt_webengine = importlib.import_module("PySide6.QtWebEngineWidgets")
+
+    # Chromium's sandbox routinely fails inside extracted/runtime
+    # layouts (and under some antivirus/AppLocker setups), leaving a
+    # permanently blank window. Pulse only loads our own localhost
+    # server, so run the renderer unsandboxed.
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox")
+    log("opening native Qt window (Qt %s, WebEngine %s)" % (
+        qt_core.qVersion(),
+        getattr(qt_webengine, "__version__", "?")))
+
+    app = qt_widgets.QApplication(sys.argv[:1] or [APP_NAME])
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
+    view = qt_webengine.QWebEngineView()
+    window = qt_widgets.QMainWindow()
+    window.setWindowTitle(APP_NAME)
+    window.resize(1120, 800)
+    window.setMinimumSize(380, 560)
+    # Taskbar / title-bar icon, like a regular installed app.
+    try:
+        icon_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "public", "icons", "icon-192.png")
+        if os.path.exists(icon_path):
+            qt_gui = importlib.import_module("PySide6.QtGui")
+            icon = qt_gui.QIcon(icon_path)
+            if not icon.isNull():
+                window.setWindowIcon(icon)
+                app.setWindowIcon(icon)
+    except Exception:
+        pass
+    window.setCentralWidget(view)
+
+    class _Bridge(qt_core.QObject):
+        run_js = qt_core.Signal(str)
+
+        def __init__(self):
+            super().__init__()
+            self.run_js.connect(self._execute)
+
+        @qt_core.Slot(str)
+        def _execute(self, js):
+            try:
+                view.page().runJavaScript(js)
+            except Exception:
+                pass
+
+    bridge = _Bridge()
+
+    class _Shim:
+        def evaluate_js(self, js):
+            bridge.run_js.emit(js)
+
+    started = []
+
+    def _on_load_finished(_ok):
+        if started:
+            return
+        started.append(True)
+        threading.Thread(target=_update_loop,
+                         args=(api, lambda: _Shim()), daemon=True).start()
+
+    view.loadFinished.connect(_on_load_finished)
+    window.show()
+    view.setUrl(qt_core.QUrl(url))
+    app.exec()
+
+
 def main():
     port = int(os.environ.get("PULSE_PORT") or free_port())
     os.environ.setdefault(
@@ -349,10 +465,13 @@ def main():
     )
     os.environ["PORT"] = str(port)
     os.environ["HOST"] = "127.0.0.1"
+    os.environ["PULSE_DESKTOP"] = "1"  # enables /api/desktop/apply-update in server.py
+    api = DesktopApi()
 
     # Import after env vars are set: server.py reads them at import time.
     log("importing embedded server (port=%s, data=%s)" % (port, os.environ.get("PULSE_DATA")))
     import server
+    server.DESKTOP_APPLY_UPDATE = api.apply_update
     from http.server import ThreadingHTTPServer
 
     log("loading database")
@@ -376,32 +495,47 @@ def main():
             time.sleep(0.1)
 
     try:
-        if os.environ.get("PULSE_BROWSER"):
-            raise RuntimeError("PULSE_BROWSER is set; skipping the native window")
-        import webview
+        ran_window = False
+        # Windows: Qt WebEngine (self-contained Chromium window). This is
+        # a real app window, not a browser tab — if it fails, show an
+        # error dialog instead of dumping the user into Edge/Chrome.
+        if sys.platform.startswith("win") and not os.environ.get("PULSE_BROWSER"):
+            try:
+                run_qt_window(url, api)
+                ran_window = True
+            except Exception as exc:
+                log("Qt window unavailable (%r)" % (exc,))
+                _show_error_dialog(
+                    "Pulse couldn't open its window (%s).\n\n"
+                    "Details were written to:\n%s\n\n"
+                    "Please send that log file to the Pulse developer."
+                    % (exc, os.path.join(app_data_dir(), "pulse.log")))
+                return
+        if not ran_window:
+            try:
+                if os.environ.get("PULSE_BROWSER"):
+                    raise RuntimeError("PULSE_BROWSER is set; skipping the native window")
+                import webview
 
-        api = DesktopApi()
-        window = webview.create_window(APP_NAME, url, width=1120, height=800,
-                                       min_size=(380, 560), js_api=api)
+                window = webview.create_window(APP_NAME, url, width=1120, height=800,
+                                               min_size=(380, 560), js_api=api)
 
-        def _on_loaded():
-            threading.Thread(target=_update_loop,
-                             args=(api, lambda: window), daemon=True).start()
+                def _on_loaded():
+                    threading.Thread(target=_update_loop,
+                                     args=(api, lambda: window), daemon=True).start()
 
-        try:
-            window.events.loaded += _on_loaded
-        except Exception:
-            _on_loaded()
-        webview.start()
-    except Exception as exc:  # pywebview missing/broken: fall back to browser
-        log("Desktop window unavailable (%r); opening in browser." % (exc,))
-        import webbrowser
-
-        webbrowser.open(url)
-        try:
-            thread.join()
-        except KeyboardInterrupt:
-            pass
+                try:
+                    window.events.loaded += _on_loaded
+                except Exception:
+                    _on_loaded()
+                webview.start()
+            except Exception as exc:  # native window missing/broken: fall back to browser
+                log("Desktop window unavailable (%r); opening in browser." % (exc,))
+                webbrowser.open(url)
+                try:
+                    thread.join()
+                except KeyboardInterrupt:
+                    pass
     finally:
         try:
             httpd.shutdown()
