@@ -376,6 +376,8 @@ def main():
             time.sleep(0.1)
 
     try:
+        if os.environ.get("PULSE_BROWSER"):
+            raise RuntimeError("PULSE_BROWSER is set; skipping the native window")
         import webview
 
         api = DesktopApi()

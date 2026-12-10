@@ -1,3 +1,5 @@
+//go:build windows
+
 // Pulse for Windows launcher.
 //
 // This tiny native program embeds the full Pulse runtime (an
@@ -18,17 +20,36 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
+	"unsafe"
 )
 
 //go:embed all:payload
 var payloadFS embed.FS
 
-const runtimeVersion = "v3"
+const runtimeVersion = "v4"
 
 // appVersion is included for parity with desktop_app.py (APP_VERSION);
 // the Python app reports its own version to GitHub when checking for
 // updates, and uses PULSE_LAUNCHER_EXE to swap this executable in place.
 const appVersion = "1.1.0"
+
+var (
+	user32          = syscall.NewLazyDLL("user32.dll")
+	procMessageBoxW = user32.NewProc("MessageBoxW")
+)
+
+// showError pops up a Windows error dialog (this launcher is a GUI
+// subsystem binary with no console, so stderr alone is invisible).
+func showError(text string) {
+	t, err1 := syscall.UTF16PtrFromString(text)
+	c, err2 := syscall.UTF16PtrFromString("Pulse")
+	if err1 != nil || err2 != nil {
+		return
+	}
+	// MB_OK | MB_ICONERROR
+	procMessageBoxW.Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)), 0x10)
+}
 
 func fail(logf *os.File, format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
@@ -36,7 +57,34 @@ func fail(logf *os.File, format string, args ...interface{}) {
 	if logf != nil {
 		fmt.Fprintln(logf, msg)
 	}
+	hint := msg
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		hint += "\n\nDetails were written to:\n" +
+			filepath.Join(appData, "Pulse", "pulse.log") + "\n" +
+			filepath.Join(appData, "Pulse", "launcher.log") +
+			"\n\nIf this keeps happening, please send those two log files to the Pulse developer."
+	}
+	showError(hint)
 	os.Exit(1)
+}
+
+// runtimeComplete checks a few sentinel files so a half-finished first
+// extraction (crash, antivirus) is detected and redone instead of
+// launching a broken runtime.
+func runtimeComplete(dir string) bool {
+	for _, rel := range []string{
+		"python.exe",
+		"python312.zip",
+		"python312._pth",
+		filepath.Join("app", "desktop_app.py"),
+		filepath.Join("app", "server.py"),
+		filepath.Join("Lib", "site-packages", "webview", "__init__.py"),
+	} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func extract(dst string) error {
@@ -86,12 +134,16 @@ func main() {
 		}
 	}
 
-	if _, err := os.Stat(pythonExe); os.IsNotExist(err) {
+	if !runtimeComplete(dir) {
+		_ = os.RemoveAll(dir)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			fail(logf, "pulse: cannot create runtime dir: %v", err)
 		}
 		if err := extract(dir); err != nil {
 			fail(logf, "pulse: extracting embedded runtime failed: %v", err)
+		}
+		if !runtimeComplete(dir) {
+			fail(logf, "pulse: runtime extraction looks incomplete; your antivirus may have blocked some files (%s). Try placing Pulse.exe in a different folder and running it again.", dir)
 		}
 	}
 
