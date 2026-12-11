@@ -124,7 +124,7 @@ struct ContentView: View {
             let latest = release.tag_name
                 .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
                 .split(separator: ".").map { Int($0) ?? 0 }
-            let current = [1, 3, 1]  // keep in sync with MARKETING_VERSION
+            let current = [1, 3, 2]  // keep in sync with MARKETING_VERSION
             if latest.lexicographicallyPrecedes(current) == false && latest != current {
                 updateTag = release.tag_name
             }

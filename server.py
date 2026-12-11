@@ -59,7 +59,8 @@ PALETTE = ["#6d28d9", "#0284c7", "#059669", "#d97706", "#db2777",
            "#4f46e5", "#0d9488", "#b45309", "#9333ea", "#2563eb"]
 
 DB = {"users": [], "conversations": [], "messages": [], "sessions": {}, "reads": {},
-      "prefs": {}, "saved": {}, "pushSubs": {}, "vapid": {}, "emojis": []}
+      "prefs": {}, "saved": {}, "pushSubs": {}, "vapid": {}, "emojis": [],
+      "contactRequests": [], "nicknames": {}}
 
 CALLS = {}  # callId -> {id, kind, callerId, calleeId, convId, state, createdAt} (in-memory only)
 
@@ -534,6 +535,15 @@ def _purge_demo_people():
     keep_conv_ids = {c["id"] for c in keep_convs}
     DB["messages"] = [m for m in DB.get("messages", [])
                       if m.get("convId") in keep_conv_ids and m.get("senderId") not in bad_ids]
+    if DB.get("contactRequests"):
+        DB["contactRequests"] = [r for r in DB["contactRequests"]
+                                 if r.get("fromId") not in bad_ids and r.get("toId") not in bad_ids]
+    if DB.get("nicknames"):
+        for bid in bad_ids:
+            DB["nicknames"].pop(bid, None)
+        for owner_id in list(DB["nicknames"].keys()):
+            for bid in bad_ids:
+                DB["nicknames"].get(owner_id, {}).pop(bid, None)
     msg_ids = {m["id"] for m in DB["messages"]}
     for section in ("reads", "prefs", "saved", "pushSubs"):
         per_user = DB.get(section) or {}
@@ -620,12 +630,143 @@ def find_user(user_id=None, username=None):
 def public_user(u):
     return {
         "id": u["id"], "username": u["username"], "name": u["name"],
-        "bio": u.get("bio", ""), "color": u.get("color", PALETTE[0]),
+        "bio": u.get("bio", ""), "pronouns": u.get("pronouns", ""),
+        "color": u.get("color", PALETTE[0]),
         "avatar": u.get("avatar", ""), "online": u["id"] in ONLINE,
         "status": u.get("status", "online"), "statusText": u.get("statusText", ""),
         "lastSeen": u.get("lastSeen", u.get("createdAt", 0)),
         "createdAt": u.get("createdAt", 0),
     }
+
+
+# ----- private Pulse codes + contact requests -----
+# Each account has a secret-ish connecting code (XXXX-XXXX-XXXX). Only
+# someone who has your code can send you a contact request, and you
+# approve each request before a DM can be opened — so accounts aren't
+# a public directory anyone can browse/add. The plain code is stored
+# on the user record (the DB never leaves the owner's server/repo)
+# but is only ever returned to its owner via self_user(); lookups
+# compare against the stored SHA-256 hash.
+CONTACT_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 32 chars, no 0/O/1/I/L
+_CODE_ATTEMPTS = {}  # user_id -> [timestamps of failed code lookups]
+
+
+def normalize_contact_code(raw):
+    return re.sub(r"[^A-Z0-9]", "", str(raw or "").upper())
+
+
+def _contact_code_hash(code):
+    return hashlib.sha256(normalize_contact_code(code).encode("utf-8")).hexdigest()
+
+
+def new_contact_code():
+    raw = "".join(secrets.choice(CONTACT_CODE_ALPHABET) for _ in range(12))
+    return "%s-%s-%s" % (raw[:4], raw[4:8], raw[8:])
+
+
+def ensure_contact_code(u):
+    """Generate a code for legacy accounts. Returns True if one was made."""
+    if not u.get("contactCodeHash"):
+        code = new_contact_code()
+        u["contactCode"] = code
+        u["contactCodeHash"] = _contact_code_hash(code)
+        return True
+    return False
+
+
+def find_user_by_contact_code(raw):
+    digest = _contact_code_hash(raw)
+    if len(normalize_contact_code(raw)) < 8 or not digest:
+        return None
+    for u in DB["users"]:
+        stored = u.get("contactCodeHash", "")
+        if stored and hmac.compare_digest(stored, digest):
+            return u
+    return None
+
+
+def self_user(u):
+    """public_user plus the owner's own secret connecting code and
+    their private nicknames for other people."""
+    view = public_user(u)
+    view["contactCode"] = u.get("contactCode", "")
+    view["nicknames"] = dict((DB.get("nicknames", {}) or {}).get(u["id"], {}) or {})
+    return view
+
+
+def contact_ids_for(me_id):
+    """Accepted contacts: approved requests plus pre-existing DM partners
+    (grandfathered, so upgrading doesn't break existing chats)."""
+    ids = set()
+    for r in DB.get("contactRequests", []):
+        if r.get("state") != "accepted":
+            continue
+        if r.get("fromId") == me_id:
+            ids.add(r.get("toId"))
+        elif r.get("toId") == me_id:
+            ids.add(r.get("fromId"))
+    for c in DB.get("conversations", []):
+        if c.get("type") == "dm" and me_id in c.get("memberIds", []):
+            for mid in c["memberIds"]:
+                if mid != me_id:
+                    ids.add(mid)
+    ids.discard(None)
+    return ids
+
+
+def get_or_create_dm(a_id, b_id):
+    for c in DB["conversations"]:
+        if c.get("type") == "dm" and set(c.get("memberIds", [])) == {a_id, b_id}:
+            return c
+    c = {"id": uid("c"), "type": "dm", "memberIds": [a_id, b_id],
+         "name": "", "createdBy": a_id, "createdAt": now_ms()}
+    DB["conversations"].append(c)
+    return c
+
+
+def _request_view(r, me_id):
+    other_id = r["toId"] if r["fromId"] == me_id else r["fromId"]
+    other = find_user(user_id=other_id)
+    return {
+        "id": r["id"], "fromId": r["fromId"], "toId": r["toId"],
+        "state": r.get("state", "pending"), "message": r.get("message", ""),
+        "createdAt": r.get("createdAt", 0), "respondedAt": r.get("respondedAt", 0),
+        "user": public_user(other) if other else None,
+    }
+
+
+def contacts_view(me):
+    allowed = contact_ids_for(me["id"])
+    contacts = [public_user(u) for u in DB["users"] if u["id"] in allowed]
+    contacts.sort(key=lambda u: (not u["online"], u["name"].lower()))
+    incoming, outgoing = [], []
+    for r in DB.get("contactRequests", []):
+        if r.get("state") != "pending":
+            continue
+        if r.get("toId") == me["id"]:
+            incoming.append(_request_view(r, me["id"]))
+        elif r.get("fromId") == me["id"]:
+            outgoing.append(_request_view(r, me["id"]))
+    incoming.sort(key=lambda r: -r["createdAt"])
+    outgoing.sort(key=lambda r: -r["createdAt"])
+    return {"contacts": contacts, "incoming": incoming, "outgoing": outgoing}
+
+
+_AVATAR_IMAGE_PREFIXES = (
+    "data:image/png;base64,", "data:image/jpeg;base64,",
+    "data:image/webp;base64,", "data:image/gif;base64,",
+)
+
+
+def sanitize_avatar(value):
+    """Accept a small profile-photo data URL or a short emoji/glyph.
+    Returns None when the value is an invalid/oversized image."""
+    v = str(value or "").strip()
+    if v.startswith("data:image/"):
+        if len(v) > 400000 or not v.lower().startswith(_AVATAR_IMAGE_PREFIXES):
+            return None
+        return v
+    return v[:8]
 
 
 
@@ -803,6 +944,15 @@ def _attach_embeds_background(msg_id):
 def conv_view(c, me):
     members = [find_user(user_id=mid) for mid in c["memberIds"]]
     members = [u for u in members if u]
+    my_nicks = (DB.get("nicknames", {}) or {}).get(me["id"], {}) or {}
+    member_views = []
+    for u in members:
+        v = public_user(u)
+        nick = my_nicks.get(u["id"])
+        if nick:
+            v["nickname"] = nick
+            v["name"] = nick
+        member_views.append(v)
     msgs = conv_messages(c["id"])
     last = msgs[-1] if msgs else None
     read_ts = DB.get("reads", {}).get(me["id"], {}).get(c["id"], 0)
@@ -814,7 +964,8 @@ def conv_view(c, me):
                  and (m.get("text", "").strip() or m.get("attachments")))
     if c["type"] == "dm":
         other = next((u for u in members if u["id"] != me["id"]), me)
-        name, avatar = other["name"], other.get("avatar", "")
+        name = my_nicks.get(other["id"]) or other["name"]
+        avatar = other.get("avatar", "")
         other_id = other["id"]
     else:
         name, avatar, other_id = c.get("name") or "Group chat", "", None
@@ -823,7 +974,8 @@ def conv_view(c, me):
         preview = msg_preview_text(last).replace("\n", " ")[:90]
         if c["type"] == "group" and preview and not last.get("deleted"):
             sender = find_user(user_id=last["senderId"])
-            who = "You" if last["senderId"] == me["id"] else (sender["name"].split(" ")[0] if sender else "")
+            sender_name = (my_nicks.get(last["senderId"]) or (sender["name"] if sender else ""))
+            who = "You" if last["senderId"] == me["id"] else (sender_name.split(" ")[0] if sender_name else "")
             if who:
                 preview = who + ": " + preview
     pref = get_pref(me["id"], c["id"])
@@ -831,7 +983,8 @@ def conv_view(c, me):
     return {
         "id": c["id"], "type": c["type"], "name": name, "avatar": avatar,
         "otherId": other_id, "memberIds": list(c["memberIds"]),
-        "members": [public_user(u) for u in members],
+        "members": member_views,
+        "nicknames": {mid: my_nicks[mid] for mid in c["memberIds"] if mid in my_nicks},
         "createdBy": c.get("createdBy"), "createdAt": c.get("createdAt", 0),
         "unreadCount": unread, "myLastRead": read_ts, "memberReads": member_reads,
         "lastMessage": message_view(last, me["id"]) if last else None,
@@ -1137,14 +1290,18 @@ class Handler(BaseHTTPRequestHandler):
             if find_user(username=username):
                 self.send_json(409, {"error": "That username is taken. Try another one."}); return True
             salt, digest = hash_password(password)
+            avatar = sanitize_avatar(body.get("avatar", ""))
             user = {"id": uid("u"), "username": username, "name": name,
-                    "bio": str(body.get("bio", ""))[:160], "avatar": str(body.get("avatar", ""))[:8],
+                    "bio": str(body.get("bio", ""))[:160],
+                    "pronouns": str(body.get("pronouns", ""))[:24],
+                    "avatar": avatar or "",
                     "color": PALETTE[len(DB["users"]) % len(PALETTE)],
                     "salt": salt, "pass": digest, "createdAt": now_ms(), "lastSeen": now_ms()}
+            ensure_contact_code(user)
             DB["users"].append(user)
             token = make_session(user["id"])
             save_db()
-            self.send_json(201, {"token": token, "user": public_user(user)}, [self.set_cookie(token)])
+            self.send_json(201, {"token": token, "user": self_user(user)}, [self.set_cookie(token)])
             return True
 
         if path == "/api/auth/login" and method == "POST":
@@ -1155,10 +1312,11 @@ class Handler(BaseHTTPRequestHandler):
             if not user or not check_password(password, user):
                 self.send_json(401, {"error": "Wrong username or password."}); return True
             user["lastSeen"] = now_ms()
+            ensure_contact_code(user)
             token = make_session(user["id"])
             clean_sessions()
             save_db()
-            self.send_json(200, {"token": token, "user": public_user(user)}, [self.set_cookie(token)])
+            self.send_json(200, {"token": token, "user": self_user(user)}, [self.set_cookie(token)])
             return True
 
         if path == "/api/auth/logout" and method == "POST":
@@ -1191,12 +1349,15 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
         if path == "/api/me" and method == "GET":
-            self.send_json(200, {"user": public_user(me)})
+            if ensure_contact_code(me):
+                save_db()
+            self.send_json(200, {"user": self_user(me)})
             return True
 
         if path == "/api/me" and method in ("PATCH", "PUT"):
             body, err = self.read_body()
             if err: self.send_json(err[0], err[1]); return True
+            ensure_contact_code(me)
             if "newPassword" in body and str(body.get("newPassword")):
                 if not check_password(str(body.get("currentPassword", "")), me):
                     self.send_json(400, {"error": "Current password is wrong."}); return True
@@ -1207,10 +1368,15 @@ class Handler(BaseHTTPRequestHandler):
                 me["name"] = str(body["name"]).strip()[:60]
             if "bio" in body:
                 me["bio"] = str(body["bio"])[:160]
+            if "pronouns" in body:
+                me["pronouns"] = str(body["pronouns"])[:24]
             if "avatar" in body:
-                me["avatar"] = str(body["avatar"]).strip()[:8]
-            if "color" in body and str(body["color"]).startswith("#"):
-                me["color"] = str(body["color"])[:12]
+                avatar = sanitize_avatar(body["avatar"])
+                if avatar is None:
+                    self.send_json(400, {"error": "That profile picture is too large or in an unsupported format. Try a smaller JPG/PNG."}); return True
+                me["avatar"] = avatar
+            if "color" in body and re.fullmatch(r"#[0-9a-fA-F]{6}", str(body["color"]).strip()):
+                me["color"] = str(body["color"]).strip()
             if "status" in body:
                 st = str(body["status"])
                 if st in ("online", "idle", "dnd", "invisible"):
@@ -1224,20 +1390,140 @@ class Handler(BaseHTTPRequestHandler):
                                    "status": me.get("status", "online"),
                                    "statusText": me.get("statusText", ""),
                                    "lastSeen": me.get("lastSeen", 0)})
-            self.send_json(200, {"user": public_user(me)})
+            self.send_json(200, {"user": self_user(me)})
             return True
 
         if path == "/api/users" and method == "GET":
+            # Contacts only — Pulse has no public directory. You only
+            # see people who accepted your code request (or pre-existing
+            # DM partners), so strangers can't browse or add you.
             q = (query.get("q", [""])[0] or "").lower()
+            allowed = contact_ids_for(me["id"])
             users = []
             for u in DB["users"]:
-                if u["id"] == me["id"]:
+                if u["id"] not in allowed:
                     continue
                 if q and q not in u["username"].lower() and q not in u["name"].lower():
                     continue
                 users.append(public_user(u))
             users.sort(key=lambda u: (not u["online"], u["name"].lower()))
             self.send_json(200, {"users": users})
+            return True
+
+        # ----- Pulse-code contact requests -----
+        if path == "/api/me/contact-code/reset" and method == "POST":
+            code = new_contact_code()
+            me["contactCode"] = code
+            me["contactCodeHash"] = _contact_code_hash(code)
+            save_db()
+            self.send_json(200, {"contactCode": code, "user": self_user(me)})
+            return True
+
+        if path == "/api/contacts" and method == "GET":
+            self.send_json(200, contacts_view(me))
+            return True
+
+        if path == "/api/contacts/by-code" and method == "POST":
+            body, err = self.read_body()
+            if err: self.send_json(err[0], err[1]); return True
+            now = now_ms()
+            attempts = [t for t in _CODE_ATTEMPTS.get(me["id"], []) if now - t < 60000]
+            _CODE_ATTEMPTS[me["id"]] = attempts
+            if len(attempts) >= 10:
+                self.send_json(429, {"error": "Too many code attempts — wait a minute and try again."}); return True
+            target = find_user_by_contact_code(body.get("code", ""))
+            if not target or target["id"] == me["id"]:
+                attempts.append(now)
+                self.send_json(404, {"error": "No account matches that code. Check it with your friend and try again."}); return True
+            reqs = DB.setdefault("contactRequests", [])
+            pair = [r for r in reqs if {r.get("fromId"), r.get("toId")} == {me["id"], target["id"]}]
+            if target["id"] in contact_ids_for(me["id"]):
+                conv = get_or_create_dm(me["id"], target["id"])
+                save_db()
+                self.send_json(200, {"status": "accepted", "user": public_user(target),
+                                     "conversation": conv_view(conv, me)})
+                return True
+            for r in pair:
+                if r.get("state") == "pending" and r.get("fromId") == me["id"]:
+                    self.send_json(200, {"status": "pending", "user": public_user(target),
+                                         "request": _request_view(r, me["id"])})
+                    return True
+            for r in pair:
+                if r.get("state") == "pending" and r.get("toId") == me["id"]:
+                    r["state"] = "accepted"
+                    r["respondedAt"] = now
+                    conv = get_or_create_dm(me["id"], target["id"])
+                    save_db()
+                    broadcast("contact_accepted", {"requestId": r["id"], "fromId": me["id"],
+                                                   "toId": target["id"], "conversationId": conv["id"]},
+                              [me["id"], target["id"]])
+                    self.send_json(200, {"status": "accepted", "user": public_user(target),
+                                         "conversation": conv_view(conv, me)})
+                    return True
+            for r in pair:
+                if r.get("state") == "declined" and r.get("fromId") == me["id"] \
+                        and now - r.get("respondedAt", 0) < 30 * 24 * 3600 * 1000:
+                    self.send_json(403, {"error": "They declined your request. If that was a mistake, ask them for a fresh code."}); return True
+            fresh = next((r for r in pair if r.get("state") == "declined" and r.get("fromId") == me["id"]), None)
+            if fresh:
+                req = fresh
+                req.update({"state": "pending", "message": str(body.get("message", ""))[:140],
+                            "createdAt": now, "respondedAt": 0})
+            else:
+                req = {"id": uid("cr"), "fromId": me["id"], "toId": target["id"],
+                       "state": "pending", "message": str(body.get("message", ""))[:140],
+                       "createdAt": now, "respondedAt": 0}
+                reqs.append(req)
+            save_db()
+            broadcast("contact_request", {"requestId": req["id"], "fromId": me["id"],
+                                          "toId": target["id"]}, [target["id"]])
+            self.send_json(201, {"status": "pending", "user": public_user(target),
+                                 "request": _request_view(req, me["id"])})
+            return True
+
+        _m_contact = re.match(r"^/api/contacts/([^/]+)/(accept|decline)$", path)
+        if _m_contact and method == "POST":
+            req = next((r for r in DB.get("contactRequests", []) if r["id"] == _m_contact.group(1)), None)
+            if not req or req.get("toId") != me["id"] or req.get("state") != "pending":
+                self.send_json(404, {"error": "That request no longer exists."}); return True
+            other = find_user(user_id=req["fromId"])
+            if _m_contact.group(2) == "accept":
+                req["state"] = "accepted"
+                req["respondedAt"] = now_ms()
+                conv = get_or_create_dm(req["fromId"], req["toId"])
+                save_db()
+                broadcast("contact_accepted", {"requestId": req["id"], "fromId": req["fromId"],
+                                               "toId": req["toId"], "conversationId": conv["id"]},
+                          [req["fromId"], req["toId"]])
+                self.send_json(200, {"status": "accepted",
+                                     "user": public_user(other) if other else None,
+                                     "conversation": conv_view(conv, me)})
+            else:
+                req["state"] = "declined"
+                req["respondedAt"] = now_ms()
+                save_db()
+                broadcast("contact_declined", {"requestId": req["id"], "fromId": req["fromId"],
+                                               "toId": req["toId"]}, [req["fromId"]])
+                self.send_json(200, {"status": "declined"})
+            return True
+
+        # ----- private nicknames (custom names for people, only I see them) -----
+        if path == "/api/nicknames" and method == "POST":
+            body, err = self.read_body()
+            if err: self.send_json(err[0], err[1]); return True
+            target = find_user(user_id=body.get("userId"))
+            if not target or target["id"] == me["id"]:
+                self.send_json(400, {"error": "Pick a person to name."}); return True
+            nick = str(body.get("name", "")).strip()[:40]
+            mine = DB.setdefault("nicknames", {}).setdefault(me["id"], {})
+            if nick:
+                mine[target["id"]] = nick
+            else:
+                mine.pop(target["id"], None)
+            save_db()
+            broadcast("nicknames", {"userId": target["id"], "name": nick,
+                                    "nicknames": dict(mine)}, [me["id"]])
+            self.send_json(200, {"nicknames": dict(mine), "userId": target["id"], "name": nick})
             return True
 
         # ----- custom emoji -----
@@ -1609,6 +1895,9 @@ class Handler(BaseHTTPRequestHandler):
                     member_ids = list(dict.fromkeys(member_ids))
                     if len(member_ids) < 2:
                         self.send_json(400, {"error": "Pick at least one person."}); return True
+                    _allowed = contact_ids_for(me["id"])
+                    if any(mid not in _allowed for mid in member_ids if mid != me["id"]):
+                        self.send_json(403, {"error": "You can only start chats with people who've accepted your contact request. Ask them for their Pulse code (New chat → Add by code) first."}); return True
                     c = {"id": uid("c"), "type": "group" if len(member_ids) > 2 else "dm",
                          "memberIds": member_ids, "name": str(body.get("name", "")).strip()[:60] or "Group chat",
                          "createdBy": me["id"], "createdAt": now_ms(),
@@ -1631,6 +1920,8 @@ class Handler(BaseHTTPRequestHandler):
                 other = find_user(user_id=other_id) if other_id else None
                 if not other or other["id"] == me["id"]:
                     self.send_json(400, {"error": "Pick a person to chat with."}); return True
+                if other["id"] not in contact_ids_for(me["id"]):
+                    self.send_json(403, {"error": "You can only chat with people who've accepted your contact request. Ask them for their Pulse code (New chat → Add by code) first."}); return True
                 for c in DB["conversations"]:
                     if c["type"] == "dm" and set(c["memberIds"]) == {me["id"], other["id"]}:
                         self.send_json(200, {"conversation": conv_view(c, me)})
@@ -1714,6 +2005,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": "Pick a person to add."}); return True
             if target["id"] in conv["memberIds"]:
                 self.send_json(400, {"error": "They're already in this chat."}); return True
+            if target["id"] not in contact_ids_for(me["id"]):
+                self.send_json(403, {"error": "Only your approved contacts can be added. Ask them for their Pulse code first — or share this group's invite link."}); return True
             conv["memberIds"].append(target["id"])
             if conv["type"] == "dm":
                 conv["type"] = "group"

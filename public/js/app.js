@@ -219,12 +219,12 @@
      own account on this device and chat with people you add. */
   var LOCAL_KEY = "pulse_local_db_v2";
   function localSeed() {
-    return { users: [], conversations: [], messages: [], reads: {} };
+    return { users: [], conversations: [], messages: [], reads: {}, contactRequests: [], nicknames: {} };
   }
   function localLoad() {
     try {
       var raw = localStorage.getItem(LOCAL_KEY);
-      if (raw) { var db = JSON.parse(raw); if (db && db.users) return db; }
+      if (raw) { var db = JSON.parse(raw); if (db && db.users) { if (!db.contactRequests) db.contactRequests = []; if (!db.nicknames) db.nicknames = {}; return db; } }
     } catch (e) {}
     var fresh = localSeed();
     try { localStorage.setItem(LOCAL_KEY, JSON.stringify(fresh)); } catch (e) {}
@@ -232,9 +232,58 @@
   }
   function localSave(db) { try { localStorage.setItem(LOCAL_KEY, JSON.stringify(db)); } catch (e) {} }
   function localPublic(u) {
-    return { id: u.id, username: u.username, name: u.name, bio: u.bio || "", color: u.color || PALETTE[0],
+    return { id: u.id, username: u.username, name: u.name, bio: u.bio || "", pronouns: u.pronouns || "",
+             color: u.color || PALETTE[0],
              avatar: u.avatar || "", online: !!u.online, status: u.status || "online", statusText: u.statusText || "",
              lastSeen: u.lastSeen || u.createdAt || 0, createdAt: u.createdAt || 0 };
+  }
+  function localSelf(u, db) {
+    var v = localPublic(u); v.contactCode = u.contactCode || "";
+    v.nicknames = (db && db.nicknames && db.nicknames[u.id]) ? Object.assign({}, db.nicknames[u.id]) : {};
+    return v;
+  }
+  var CONTACT_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  function makeContactCode() {
+    var raw = "";
+    var buf = new Uint8Array(12);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(buf);
+    else for (var i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256);
+    for (var j = 0; j < 12; j++) raw += CONTACT_CODE_ALPHABET[buf[j] % 32];
+    return raw.slice(0, 4) + "-" + raw.slice(4, 8) + "-" + raw.slice(8);
+  }
+  function normalizeContactCode(v) { return String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+  function localEnsureCode(u) { if (!u.contactCode) { u.contactCode = makeContactCode(); return true; } return false; }
+  function localContactIds(db, meId) {
+    var ids = {};
+    (db.contactRequests || []).forEach(function (r) {
+      if (r.state !== "accepted") return;
+      if (r.fromId === meId) ids[r.toId] = true; else if (r.toId === meId) ids[r.fromId] = true;
+    });
+    db.conversations.forEach(function (c) {
+      if (c.type === "dm" && c.memberIds.indexOf(meId) >= 0) {
+        c.memberIds.forEach(function (id) { if (id !== meId) ids[id] = true; });
+      }
+    });
+    return Object.keys(ids);
+  }
+  function localContactsView(db, me) {
+    var allowed = localContactIds(db, me.id);
+    var contacts = db.users.filter(function (u) { return allowed.indexOf(u.id) >= 0; })
+      .map(localPublic).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    function view(r) {
+      var other = localFind(db, r.fromId === me.id ? r.toId : r.fromId);
+      return { id: r.id, fromId: r.fromId, toId: r.toId, state: r.state, message: r.message || "",
+               createdAt: r.createdAt, respondedAt: r.respondedAt || 0,
+               user: other ? localPublic(other) : null };
+    }
+    var incoming = [], outgoing = [];
+    (db.contactRequests || []).forEach(function (r) {
+      if (r.state !== "pending") return;
+      if (r.toId === me.id) incoming.push(view(r)); else if (r.fromId === me.id) outgoing.push(view(r));
+    });
+    incoming.sort(function (a, b) { return b.createdAt - a.createdAt; });
+    outgoing.sort(function (a, b) { return b.createdAt - a.createdAt; });
+    return { contacts: contacts, incoming: incoming, outgoing: outgoing };
   }
   function localConvView(db, c, me) {
     var members = c.memberIds.map(function (id) { return db.users.filter(function (u) { return u.id === id; })[0]; }).filter(Boolean);
@@ -244,10 +293,11 @@
     var memberReads = {};
     c.memberIds.forEach(function (id) { memberReads[id] = ((db.reads[id] || {})[c.id] || 0); });
     var unread = msgs.filter(function (m) { return m.ts > readTs && m.senderId !== me.id && !m.deleted; }).length;
+    var myNicks = (db.nicknames && db.nicknames[me.id]) || {};
     var name, avatar, otherId = null;
     if (c.type === "dm") {
       var other = members.filter(function (u) { return u.id !== me.id; })[0] || me;
-      name = other.name; avatar = other.avatar || ""; otherId = other.id;
+      name = myNicks[other.id] || other.name; avatar = other.avatar || ""; otherId = other.id;
     } else { name = c.name || "Group chat"; avatar = ""; }
     var preview = "";
     if (last) {
@@ -257,8 +307,15 @@
         preview = (last.senderId === me.id ? "You" : (snd ? snd.name.split(" ")[0] : "")) + ": " + preview;
       }
     }
+    var memberViews = members.map(function (u) {
+      var v = localPublic(u);
+      if (myNicks[u.id]) { v.nickname = myNicks[u.id]; v.name = myNicks[u.id]; }
+      return v;
+    });
+    var myNicknames = {};
+    c.memberIds.forEach(function (id) { if (myNicks[id]) myNicknames[id] = myNicks[id]; });
     return { id: c.id, type: c.type, name: name, avatar: avatar, otherId: otherId,
-             memberIds: c.memberIds.slice(), members: members.map(localPublic),
+             memberIds: c.memberIds.slice(), members: memberViews, nicknames: myNicknames,
              createdBy: c.createdBy, createdAt: c.createdAt, unreadCount: unread, myLastRead: readTs,
              memberReads: memberReads, lastMessage: last, lastActivity: last ? last.ts : c.createdAt, preview: preview };
   }
@@ -275,9 +332,10 @@
     if (!serverMode()) {
       var db = localLoad(), u = localFind(db, null, username);
       if (!u || u.password !== password) return Promise.reject(new Error("Wrong username or password."));
+      localEnsureCode(u); localSave(db);
       localStorage.setItem("pulse_local_me", u.id);
       S.token = "local-" + u.id;
-      return Promise.resolve({ user: localPublic(u), token: S.token });
+      return Promise.resolve({ user: localSelf(u, db), token: S.token });
     }
     return apiFetch("/api/auth/login", { method: "POST", body: { username: username, password: password } })
       .then(function (d) { S.token = d.token; localStorage.setItem("pulse_token", d.token); return d; });
@@ -287,14 +345,15 @@
       var db = localLoad();
       if (localFind(db, null, username)) return Promise.reject(new Error("That username is taken. Try another one."));
       if (password.length < 6) return Promise.reject(new Error("Password must be at least 6 characters."));
-      var u = { id: uid("u"), username: username.trim(), name: name.trim(), avatar: "", bio: "",
+      var u = { id: uid("u"), username: username.trim(), name: name.trim(), avatar: "", bio: "", pronouns: "",
                 color: PALETTE[db.users.length % PALETTE.length], password: password,
                 online: false, lastSeen: Date.now(), createdAt: Date.now() };
+      localEnsureCode(u);
       db.users.push(u); localSave(db);
       localStorage.setItem("pulse_local_me", u.id);
       S.token = "local-" + u.id;
       localBroadcast("profile", { user: localPublic(u) });
-      return Promise.resolve({ user: localPublic(u), token: S.token });
+      return Promise.resolve({ user: localSelf(u, db), token: S.token });
     }
     return apiFetch("/api/auth/register", { method: "POST", body: { name: name, username: username, password: password } })
       .then(function (d) { S.token = d.token; localStorage.setItem("pulse_token", d.token); return d; });
@@ -307,6 +366,8 @@
   }
   function clearSession() {
     S.token = ""; S.me = null; S.convs = []; S.users = []; S.activeId = null;
+    S.contactCode = ""; S.contactsData = null; S.profileAvatarData = ""; S.nicknames = {};
+    var cb = document.getElementById("contactBadge"); if (cb) { cb.hidden = true; cb.textContent = "0"; }
     try { localStorage.removeItem("pulse_token"); localStorage.removeItem("pulse_local_me"); } catch (e) {}
     if (S.sse) { try { S.sse.close(); } catch (e) {} S.sse = null; }
     if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; }
@@ -315,7 +376,8 @@
     if (!serverMode()) {
       var db = localLoad(), u = localFind(db, localMeId());
       if (!u) return Promise.reject(new Error("Not logged in"));
-      return Promise.resolve({ user: localPublic(u) });
+      if (localEnsureCode(u)) localSave(db);
+      return Promise.resolve({ user: localSelf(u, db) });
     }
     return apiFetch("/api/me");
   }
@@ -328,21 +390,124 @@
         if (String(patch.newPassword).length < 6) return Promise.reject(new Error("New password must be at least 6 characters."));
         u.password = String(patch.newPassword);
       }
-      ["name", "bio", "avatar", "color", "status", "statusText"].forEach(function (k) { if (patch[k] !== undefined) u[k] = patch[k]; });
+      if (patch.avatar !== undefined) {
+        var av = String(patch.avatar || "");
+        if (av.indexOf("data:image/") === 0 && av.length > 400000) return Promise.reject(new Error("That profile picture is too large. Try a smaller photo."));
+        u.avatar = av.indexOf("data:image/") === 0 ? av : av.slice(0, 8);
+      }
+      ["name", "bio", "pronouns", "color", "status", "statusText"].forEach(function (k) { if (patch[k] !== undefined) u[k] = patch[k]; });
+      localEnsureCode(u);
       localSave(db); localBroadcast("profile", { user: localPublic(u) });
-      return Promise.resolve({ user: localPublic(u) });
+      return Promise.resolve({ user: localSelf(u, db) });
     }
     return apiFetch("/api/me", { method: "PATCH", body: patch });
   }
   function apiUsers(q) {
     if (!serverMode()) {
       var db = localLoad(), meId = localMeId(), ql = (q || "").toLowerCase();
-      var list = db.users.filter(function (u) { return u.id !== meId; })
+      var allowed = localContactIds(db, meId);
+      var list = db.users.filter(function (u) { return allowed.indexOf(u.id) >= 0; })
         .filter(function (u) { return !ql || u.name.toLowerCase().indexOf(ql) >= 0 || u.username.toLowerCase().indexOf(ql) >= 0; })
         .map(localPublic).sort(function (a, b) { return a.name.localeCompare(b.name); });
       return Promise.resolve(list);
     }
     return apiFetch("/api/users" + (q ? "?q=" + encodeURIComponent(q) : "")).then(function (d) { return d.users; });
+  }
+  function localGetOrCreateDm(db, aId, bId) {
+    var ex = db.conversations.filter(function (c) { return c.type === "dm" && c.memberIds.length === 2 && c.memberIds.indexOf(aId) >= 0 && c.memberIds.indexOf(bId) >= 0; })[0];
+    if (ex) return ex;
+    var c = { id: uid("c"), type: "dm", memberIds: [aId, bId], name: "", createdBy: aId, createdAt: Date.now() };
+    db.conversations.push(c);
+    return c;
+  }
+  function apiContacts() {
+    if (!serverMode()) {
+      var db = localLoad(), me = localFind(db, localMeId());
+      if (!me) return Promise.resolve({ contacts: [], incoming: [], outgoing: [] });
+      localEnsureCode(me); localSave(db);
+      return Promise.resolve(localContactsView(db, me));
+    }
+    return apiFetch("/api/contacts");
+  }
+  function apiRequestByCode(code, message) {
+    if (!serverMode()) {
+      var db = localLoad(), me = localFind(db, localMeId());
+      if (!me) return Promise.reject(new Error("Not logged in"));
+      if (!db.contactRequests) db.contactRequests = [];
+      var norm = normalizeContactCode(code);
+      var target = db.users.filter(function (u) { return u.id !== me.id && normalizeContactCode(u.contactCode || "") === norm && norm.length >= 8; })[0];
+      if (!target) return Promise.reject(new Error("No account matches that code. Check it with your friend and try again."));
+      if (localContactIds(db, me.id).indexOf(target.id) >= 0) {
+        var conv = localGetOrCreateDm(db, me.id, target.id); localSave(db);
+        return Promise.resolve({ status: "accepted", user: localPublic(target), conversation: localConvView(db, conv, me) });
+      }
+      var pair = db.contactRequests.filter(function (r) {
+        return (r.fromId === me.id && r.toId === target.id) || (r.fromId === target.id && r.toId === me.id);
+      });
+      var pendingOut = pair.filter(function (r) { return r.state === "pending" && r.fromId === me.id; })[0];
+      if (pendingOut) return Promise.resolve({ status: "pending", user: localPublic(target) });
+      var pendingIn = pair.filter(function (r) { return r.state === "pending" && r.toId === me.id; })[0];
+      if (pendingIn) {
+        pendingIn.state = "accepted"; pendingIn.respondedAt = Date.now();
+        var conv2 = localGetOrCreateDm(db, me.id, target.id); localSave(db);
+        localBroadcast("contact_accepted", { requestId: pendingIn.id, conversationId: conv2.id });
+        return Promise.resolve({ status: "accepted", user: localPublic(target), conversation: localConvView(db, conv2, me) });
+      }
+      var declined = pair.filter(function (r) { return r.state === "declined" && r.fromId === me.id; })[0];
+      if (declined && Date.now() - (declined.respondedAt || 0) < 30 * 24 * 3600 * 1000) {
+        return Promise.reject(new Error("They declined your request. If that was a mistake, ask them for a fresh code."));
+      }
+      var req = declined || { id: uid("cr"), fromId: me.id, toId: target.id, createdAt: Date.now() };
+      req.state = "pending"; req.message = String(message || "").slice(0, 140);
+      req.createdAt = Date.now(); req.respondedAt = 0;
+      if (!declined) db.contactRequests.push(req);
+      localSave(db);
+      localBroadcast("contact_request", { requestId: req.id, fromId: me.id, toId: target.id });
+      return Promise.resolve({ status: "pending", user: localPublic(target) });
+    }
+    return apiFetch("/api/contacts/by-code", { method: "POST", body: { code: code, message: message || "" } });
+  }
+  function apiRespondContact(requestId, accept) {
+    if (!serverMode()) {
+      var db = localLoad(), me = localFind(db, localMeId());
+      var req = (db.contactRequests || []).filter(function (r) { return r.id === requestId; })[0];
+      if (!me || !req || req.toId !== me.id || req.state !== "pending") return Promise.reject(new Error("That request no longer exists."));
+      req.respondedAt = Date.now();
+      if (accept) {
+        req.state = "accepted";
+        var conv = localGetOrCreateDm(db, req.fromId, req.toId); localSave(db);
+        localBroadcast("contact_accepted", { requestId: req.id, conversationId: conv.id });
+        return Promise.resolve({ status: "accepted", conversation: localConvView(db, conv, me) });
+      }
+      req.state = "declined"; localSave(db);
+      localBroadcast("contact_declined", { requestId: req.id, fromId: req.fromId, toId: req.toId });
+      return Promise.resolve({ status: "declined" });
+    }
+    return apiFetch("/api/contacts/" + encodeURIComponent(requestId) + "/" + (accept ? "accept" : "decline"), { method: "POST", body: {} });
+  }
+  function apiResetContactCode() {
+    if (!serverMode()) {
+      var db = localLoad(), me = localFind(db, localMeId());
+      if (!me) return Promise.reject(new Error("Not logged in"));
+      me.contactCode = makeContactCode(); localSave(db);
+      return Promise.resolve({ contactCode: me.contactCode, user: localSelf(me) });
+    }
+    return apiFetch("/api/me/contact-code/reset", { method: "POST", body: {} });
+  }
+  function apiSetNickname(userId, name) {
+    var nick = String(name || "").trim().slice(0, 40);
+    if (!serverMode()) {
+      var db = localLoad(), me = localFind(db, localMeId());
+      var target = localFind(db, userId);
+      if (!me || !target || target.id === me.id) return Promise.reject(new Error("Pick a person to name."));
+      if (!db.nicknames) db.nicknames = {};
+      if (!db.nicknames[me.id]) db.nicknames[me.id] = {};
+      if (nick) db.nicknames[me.id][target.id] = nick; else delete db.nicknames[me.id][target.id];
+      localSave(db);
+      localBroadcast("nicknames", { userId: target.id, name: nick, nicknames: Object.assign({}, db.nicknames[me.id]) });
+      return Promise.resolve({ nicknames: Object.assign({}, db.nicknames[me.id]), userId: target.id, name: nick });
+    }
+    return apiFetch("/api/nicknames", { method: "POST", body: { userId: userId, name: nick } });
   }
   function apiConversations() {
     if (!serverMode()) {
@@ -362,6 +527,10 @@
       ids = ids.filter(function (id) { return id !== me.id && localFind(db, id); });
       ids = [me.id].concat(ids.filter(function (x, i, a) { return a.indexOf(x) === i; }));
       if (ids.length < 2) return Promise.reject(new Error("Pick at least one person."));
+      var allowedIds = localContactIds(db, me.id);
+      if (ids.some(function (id) { return id !== me.id && allowedIds.indexOf(id) < 0; })) {
+        return Promise.reject(new Error("You can only start chats with approved contacts. Ask them for their Pulse code (New chat → Add by code) first."));
+      }
       if (ids.length === 2) {
         var ex = db.conversations.filter(function (c) { return c.type === "dm" && c.memberIds.length === 2 && c.memberIds.indexOf(me.id) >= 0 && c.memberIds.indexOf(ids[1]) >= 0; })[0];
         if (ex) return Promise.resolve(localConvView(db, ex, me));
@@ -469,6 +638,7 @@
       var c = db.conversations.filter(function (x) { return x.id === convId; })[0];
       if (!c) return Promise.reject(new Error("Not found"));
       if (c.memberIds.indexOf(userId) >= 0) return Promise.reject(new Error("They're already in this chat."));
+      if (localContactIds(db, localMeId()).indexOf(userId) < 0) return Promise.reject(new Error("Only your approved contacts can be added. Ask them for their Pulse code first."));
       c.memberIds.push(userId);
       if (c.type === "dm") { c.type = "group"; c.name = c.name || "Group chat"; }
       localSave(db); localBroadcast("conversation", { conversationId: convId });
@@ -629,7 +799,10 @@
   /* ---------------- rendering ---------------- */
   function avatarHTML(opts) {
     // opts: {name, color, emoji, size, online(null=hide dot), group, status}
-    var label = opts.emoji && opts.emoji.trim() ? esc(opts.emoji) : esc(initials(opts.name));
+    // emoji may be a short glyph or a validated profile-photo data URL.
+    var isPhoto = opts.emoji && opts.emoji.indexOf("data:image/") === 0;
+    var label = isPhoto ? '<img src="' + esc(opts.emoji) + '" alt="">'
+      : (opts.emoji && opts.emoji.trim() ? esc(opts.emoji) : esc(initials(opts.name)));
     var bg = opts.group ? "var(--grad)" : (opts.color || PALETTE[0]);
     var dotCls = "";
     if (opts.online !== null && opts.online !== undefined) {
@@ -1062,13 +1235,40 @@
         break;
       case "profile":
         if (data.user) {
-          if (S.me && data.user.id === S.me.id) { S.me = data.user; renderMyBits(); }
+          if (S.me && data.user.id === S.me.id) {
+            var keepCode = S.contactCode, keepNicks = S.nicknames;
+            S.me = data.user;
+            if (data.user.contactCode) S.contactCode = data.user.contactCode;
+            else if (keepCode) S.contactCode = keepCode;
+            if (data.user.nicknames) S.nicknames = data.user.nicknames;
+            else if (keepNicks) S.nicknames = keepNicks;
+            renderMyBits();
+          }
           else {
             var ex2 = userById(data.user.id);
             if (ex2) Object.assign(ex2, data.user);
           }
           renderConversations(); renderChatHead();
         }
+        break;
+      case "contact_request":
+        loadContacts().catch(function () {});
+        toast("New contact request — tap New chat to review it");
+        break;
+      case "contact_accepted":
+        loadContacts().catch(function () {});
+        refreshDeb();
+        break;
+      case "contact_declined":
+        loadContacts().catch(function () {});
+        break;
+      case "nicknames":
+        if (data.nicknames) S.nicknames = data.nicknames;
+        else if (data.userId) {
+          S.nicknames = S.nicknames || {};
+          if (data.name) S.nicknames[data.userId] = data.name; else delete S.nicknames[data.userId];
+        }
+        renderConversations(); renderChatHead();
         break;
       case "emoji":
         if (data.emoji) {
@@ -1671,6 +1871,28 @@
       reader.readAsDataURL(file);
     });
   }
+  function squareImageToDataUrl(file) {
+    // Centre-crop to a square 256px profile photo (keeps data.json small).
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          var side = Math.min(img.width, img.height);
+          var sx = Math.floor((img.width - side) / 2), sy = Math.floor((img.height - side) / 2);
+          var out = 256;
+          var canvas = document.createElement("canvas");
+          canvas.width = out; canvas.height = out;
+          canvas.getContext("2d").drawImage(img, sx, sy, side, side, 0, 0, out, out);
+          resolve(canvas.toDataURL("image/jpeg", 0.82));
+        };
+        img.onerror = reject;
+        img.src = String(reader.result);
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
   /* ----- @mentions autocomplete (groups) ----- */
   function mentionState() {
     if (!S.mention) S.mention = { candidates: [], index: 0, start: -1, query: "" };
@@ -1790,10 +2012,14 @@
   /* ---------------- modals ---------------- */
   function openModal(sel) { $(sel).hidden = false; }
   function closeModalEl(el) { el.hidden = true; }
+  function displayName(u) {
+    if (!u) return "";
+    return (S.nicknames && S.nicknames[u.id]) || u.nickname || u.name || "";
+  }
   function renderUserRows(container, users, opts) {
     opts = opts || {};
     if (!users.length) {
-      container.innerHTML = '<p class="hint" style="text-align:center;padding:1.2rem">No people found. Pulse works best when friends join on this server too!</p>';
+      container.innerHTML = '<p class="hint" style="text-align:center;padding:1.2rem">No contacts yet. Ask a friend for their Pulse code and send them a request above — people only appear here after they accept.</p>';
       return;
     }
     container.innerHTML = users.map(function (u) {
@@ -1801,8 +2027,8 @@
         ? '<span class="check' + (S.groupSelected[u.id] ? " on" : "") + '">' + (S.groupSelected[u.id] ? "✓" : "") + "</span>"
         : '<span style="color:var(--accent);font-weight:700;font-size:.88rem">Chat →</span>';
       return '<button type="button" class="user-row" data-user="' + esc(u.id) + '">' +
-        avatarHTML({ name: u.name, color: u.color, emoji: u.avatar, online: !!u.online, status: u.status }) +
-        '<span class="meta"><b>' + esc(u.name) + '</b><span>@' + esc(u.username) + (u.bio ? " · " + esc(u.bio) : "") + (u.online ? " · online" : "") + "</span></span>" +
+        avatarHTML({ name: displayName(u), color: u.color, emoji: u.avatar, online: !!u.online, status: u.status }) +
+        '<span class="meta"><b>' + esc(displayName(u)) + '</b><span>@' + esc(u.username) + (u.pronouns ? " · " + esc(u.pronouns) : "") + (u.bio ? " · " + esc(u.bio) : "") + (u.online ? " · online" : "") + "</span></span>" +
         right + "</button>";
     }).join("");
   }
@@ -1838,11 +2064,46 @@
       navigator.clipboard.writeText(link).then(done, fallback);
     } else fallback();
   }
+  function updateContactBadge(count) {
+    var badge = $("#contactBadge");
+    if (!badge) return;
+    badge.hidden = !count;
+    badge.textContent = count > 9 ? "9+" : String(count || 0);
+  }
+  function renderContactRequests(data) {
+    S.contactsData = data;
+    var incoming = (data && data.incoming) || [], outgoing = (data && data.outgoing) || [];
+    updateContactBadge(incoming.length);
+    var el = $("#contactRequests");
+    if (!el) return;
+    var html = "";
+    if (incoming.length) {
+      html += '<div class="field"><label>Requests for you</label>' + incoming.map(function (r) {
+        var u = r.user || {};
+        return '<div class="member-row">' +
+          avatarHTML({ name: u.name || "?", color: u.color, emoji: u.avatar, size: "small", online: !!u.online, status: u.status }) +
+          '<span class="meta"><b>' + esc(u.name || "Unknown") + '</b><span>@' + esc(u.username || "") +
+          (r.message ? " · “" + esc(r.message) + "”" : " wants to chat with you") + "</span></span>" +
+          '<button type="button" class="btn btn-primary" style="padding:.35rem .7rem;font-size:.82rem" data-accept-contact="' + esc(r.id) + '">Accept</button>' +
+          '<button type="button" class="kick-btn" data-decline-contact="' + esc(r.id) + '">Decline</button></div>';
+      }).join("") + "</div>";
+    }
+    if (outgoing.length) {
+      html += '<p class="hint" style="margin:0 0 .8rem">Waiting for: ' + outgoing.map(function (r) {
+        return esc((r.user && r.user.name) || "someone");
+      }).join(", ") + " to accept your request.</p>";
+    }
+    el.innerHTML = html;
+  }
+  function loadContacts() {
+    return apiContacts().then(function (data) { renderContactRequests(data); return data; });
+  }
   function openUsersModal() {
     openModal("#usersModal");
     var inv = $("#inviteLinkInput");
     if (inv) inv.value = inviteLink() || "Start the server, then share the app's address";
     $("#userSearch").value = "";
+    loadContacts().catch(function () {});
     loadUsersInto($("#userList"), "", {});
   }
   function openGroupModal() {
@@ -1863,6 +2124,16 @@
       '<div style="display:inline-block">' + convAvatarHTML(c, "large").replace('class="avatar', 'class="avatar large') + "</div>" +
       "<h3 style=\"margin:.6rem 0 .2rem\">" + esc(c.name) + "</h3>" +
       '<p class="hint" style="margin:0">' + (isGroup ? members.length + " members" : esc((members.filter(function (u) { return S.me && u.id !== S.me.id; })[0] || {}).username ? "@" + members.filter(function (u) { return S.me && u.id !== S.me.id; })[0].username : "")) + "</p></div>";
+    if (!isGroup) {
+      var peer = members.filter(function (u) { return S.me && u.id !== S.me.id; })[0];
+      if (peer) {
+        var peerNick = (S.nicknames && S.nicknames[peer.id]) || peer.nickname || "";
+        html += '<div class="field"><label for="nicknameInput">Custom name for this person (only you see it)</label>' +
+          '<div style="display:flex;gap:.5rem"><input id="nicknameInput" type="text" maxlength="40" value="' + esc(peerNick) + '" placeholder="e.g. Sam (work)" style="flex:1">' +
+          '<button class="btn btn-primary" id="saveNicknameBtn" type="button" data-user="' + esc(peer.id) + '">Save</button></div>' +
+          '<p class="hint" style="margin:.4rem 0 0">Shown instead of their display name in your chats. Leave blank and Save to clear it — they never see this.</p></div>';
+      }
+    }
     if (isGroup) {
       html += '<div class="field"><label for="renameInput">Group name</label><div style="display:flex;gap:.5rem"><input id="renameInput" type="text" maxlength="60" value="' + esc(c.name) + '" style="flex:1"><button class="btn btn-primary" id="renameBtn" type="button">Rename</button></div></div>';
       html += '<div class="field"><label>Group photo</label><div style="display:flex;gap:.5rem;flex-wrap:wrap">' +
@@ -1883,8 +2154,9 @@
       members.map(function (u) {
         var isMe = S.me && u.id === S.me.id;
         var canKick = isGroup && S.me && c.createdBy === S.me.id && !isMe;
-        return '<div class="member-row">' + avatarHTML({ name: u.name, color: u.color, emoji: u.avatar, size: "small", online: !!u.online, status: u.status }) +
-          '<span class="meta"><b>' + esc(u.name) + (isMe ? " (you)" : "") + '</b><span>@' + esc(u.username) + (u.bio ? " · " + esc(u.bio) : "") + "</span></span>" +
+        return '<div class="member-row">' + avatarHTML({ name: displayName(u), color: u.color, emoji: u.avatar, size: "small", online: !!u.online, status: u.status }) +
+          '<span class="meta"><b>' + esc(displayName(u)) + (isMe ? " (you)" : "") + '</b><span>@' + esc(u.username) + (u.pronouns ? " · " + esc(u.pronouns) : "") + (u.bio ? " · " + esc(u.bio) : "") + "</span></span>" +
+          (!isMe ? '<button type="button" class="btn btn-ghost" style="padding:.3rem .6rem;font-size:.8rem" data-nickname-user="' + esc(u.id) + '">Custom name</button>' : "") +
           (canKick ? '<button type="button" class="kick-btn" data-kick="' + esc(u.id) + '">Remove</button>'
                      : '<span class="hint">' + esc(isMe ? "" : lastSeenText(u)) + "</span>") + "</div>";
       }).join("");
@@ -1927,6 +2199,19 @@
     $("#profileName").value = S.me.name;
     $("#profileUsername").value = "@" + S.me.username;
     $("#profileBio").value = S.me.bio || "";
+    var pPron = $("#profilePronouns"); if (pPron) pPron.value = S.me.pronouns || "";
+    S.profileAvatarData = S.me.avatar || "";
+    var rmPhoto = $("#removeProfilePhotoBtn");
+    if (rmPhoto) rmPhoto.hidden = !(S.me.avatar && S.me.avatar.indexOf("data:image/") === 0);
+    var codeInput = $("#myContactCode");
+    if (codeInput) {
+      codeInput.value = S.contactCode || S.me.contactCode || "";
+      if (!codeInput.value) {
+        apiMe().then(function (d) {
+          if (d.user && d.user.contactCode) { S.contactCode = d.user.contactCode; codeInput.value = d.user.contactCode; }
+        }).catch(function () {});
+      }
+    }
     var pStatus = $("#profileStatus"); if (pStatus) pStatus.value = S.me.status || "online";
     var pStatusText = $("#profileStatusText"); if (pStatusText) pStatusText.value = S.me.statusText || "";
     $("#profileNewPw").value = ""; $("#profileCurPw").value = ""; $("#profileCurPwField").hidden = true;
@@ -1958,9 +2243,11 @@
     $("#colorSwatches").innerHTML = PALETTE.map(function (col) {
       return '<button type="button" class="swatch' + (col === S.profileColor ? " sel" : "") + '" data-color="' + col + '" style="background:' + col + '" aria-label="Avatar color ' + col + '"></button>';
     }).join("");
+    var custom = $("#profileColorCustom");
+    if (custom && /^#[0-9a-f]{6}$/i.test(S.profileColor || "")) custom.value = S.profileColor;
   }
   function updateProfilePreview() {
-    var preview = avatarHTML({ name: $("#profileName").value || (S.me && S.me.name) || "?", color: S.profileColor, size: "large", online: null })
+    var preview = avatarHTML({ name: $("#profileName").value || (S.me && S.me.name) || "?", color: S.profileColor, emoji: S.profileAvatarData || "", size: "large", online: null })
       .replace('class="avatar', 'id="profileAvatarPreview" class="avatar');
     var old = $("#profileAvatarPreview");
     if (old) old.outerHTML = preview;
@@ -1988,6 +2275,9 @@
   }
   function enterApp(user) {
     S.me = user;
+    if (user && user.contactCode) S.contactCode = user.contactCode;
+    if (user && user.nicknames) S.nicknames = user.nicknames;
+    loadContacts().catch(function () {});
     $("#authView").hidden = true;
     $("#appView").hidden = false;
     $("#offlineBanner").hidden = S.mode !== "local";
@@ -2198,6 +2488,32 @@
         apiRename(c.id, name).then(function () { renderInfoModal(); refreshConversations(); renderChatHead(); toast("Group renamed ✓"); })
           .catch(function (err) { toast(err.message); });
       }
+      function applyNickname(userId, nick) {
+        apiSetNickname(userId, nick).then(function (d) {
+          if (d.nicknames) S.nicknames = d.nicknames;
+          else {
+            S.nicknames = S.nicknames || {};
+            if (nick) S.nicknames[userId] = nick; else delete S.nicknames[userId];
+          }
+          refreshConversations().then(function () { renderInfoModal(); renderChatHead(); });
+          toast(nick ? "Custom name saved ✓" : "Custom name cleared");
+        }).catch(function (err) { toast(err.message || "Couldn't save that name."); });
+      }
+      if (e.target.id === "saveNicknameBtn") {
+        var nickInput = $("#nicknameInput");
+        applyNickname(e.target.getAttribute("data-user"), nickInput ? nickInput.value : "");
+        return;
+      }
+      var nickBtn = e.target.closest("[data-nickname-user]");
+      if (nickBtn) {
+        var nickId = nickBtn.getAttribute("data-nickname-user");
+        var nickPerson = (c.members || []).filter(function (u) { return u.id === nickId; })[0];
+        var realName = nickPerson ? (nickPerson.username || nickPerson.id) : "this person";
+        var currentNick = (S.nicknames && S.nicknames[nickId]) || "";
+        var entered = window.prompt("Custom name for @" + realName + " (only you see this; blank clears it):", currentNick);
+        if (entered !== null) applyNickname(nickId, entered);
+        return;
+      }
       if (e.target.id === "addMemberBtn") {
         var uidAdd = $("#addMemberSelect").value;
         apiAddMember(c.id, uidAdd).then(function () { renderInfoModal(); refreshConversations(); toast("Person added ✓"); })
@@ -2388,6 +2704,51 @@
         return refreshConversations().then(function () { openConversation(conv.id); });
       }).catch(function (err) { toast(err.message); });
     });
+    function sendContactRequestFromModal() {
+      var codeEl = $("#contactCodeInput"), msgEl = $("#contactCodeMsg");
+      var code = codeEl ? codeEl.value.trim() : "";
+      if (!code) { toast("Paste your friend's Pulse code first (from their profile)."); if (codeEl) codeEl.focus(); return; }
+      var btn = $("#sendContactRequestBtn"); if (btn) btn.disabled = true;
+      apiRequestByCode(code, msgEl ? msgEl.value.trim() : "").then(function (d) {
+        if (btn) btn.disabled = false;
+        if (codeEl) codeEl.value = ""; if (msgEl) msgEl.value = "";
+        if (d.status === "accepted") {
+          toast("You're connected ✓");
+          loadContacts().catch(function () {});
+          $("#usersModal").hidden = true;
+          if (d.conversation) return refreshConversations().then(function () { openConversation(d.conversation.id); });
+          loadUsersInto($("#userList"), "", {});
+        } else {
+          toast("Request sent — " + ((d.user && d.user.name) || "they") + " will see it in Pulse and can accept or decline");
+          loadContacts().catch(function () {});
+        }
+      }).catch(function (err) {
+        if (btn) btn.disabled = false;
+        toast(err.message || "Couldn't send that request.");
+      });
+    }
+    bind("#sendContactRequestBtn", "click", sendContactRequestFromModal);
+    bind("#contactCodeInput", "keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); sendContactRequestFromModal(); } });
+    bind("#contactRequests", "click", function (e) {
+      var acc = e.target.closest("[data-accept-contact]");
+      var dec = e.target.closest("[data-decline-contact]");
+      var id = acc ? acc.getAttribute("data-accept-contact") : dec ? dec.getAttribute("data-decline-contact") : null;
+      if (!id) return;
+      apiRespondContact(id, !!acc).then(function (d) {
+        loadContacts().catch(function () {});
+        loadUsersInto($("#userList"), $("#userSearch").value.trim(), {});
+        if (acc) {
+          toast("Contact added ✓");
+          if (d.conversation) {
+            $("#usersModal").hidden = true;
+            return refreshConversations().then(function () { openConversation(d.conversation.id); });
+          }
+          refreshConversations();
+        } else {
+          toast("Request declined");
+        }
+      }).catch(function (err) { toast(err.message || "Couldn't update that request."); });
+    });
     bind("#groupSearch", "input", debounce(function (e) { loadUsersInto($("#groupUserList"), e.target.value.trim(), { selectable: true }); }, 220));
     bind("#groupUserList", "click", function (e) {
       var row = e.target.closest("[data-user]");
@@ -2416,6 +2777,44 @@
       S.profileColor = b.getAttribute("data-color");
       renderSwatches(); updateProfilePreview();
     });
+    bind("#profileColorCustom", "input", function (e) {
+      S.profileColor = e.target.value;
+      renderSwatches(); updateProfilePreview();
+    });
+    bind("#profilePhotoBtn", "click", function () { var i = $("#profilePhotoInput"); if (i) i.click(); });
+    bind("#profilePhotoInput", "change", function (e) {
+      var file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      squareImageToDataUrl(file).then(function (dataUrl) {
+        S.profileAvatarData = dataUrl;
+        var rm = $("#removeProfilePhotoBtn"); if (rm) rm.hidden = false;
+        updateProfilePreview();
+        toast("Photo picked — click Save changes to apply it");
+      }).catch(function () { toast("Couldn't read that image. Try a JPG or PNG."); });
+    });
+    bind("#removeProfilePhotoBtn", "click", function () {
+      S.profileAvatarData = "";
+      var rm = $("#removeProfilePhotoBtn"); if (rm) rm.hidden = true;
+      updateProfilePreview();
+      toast("Photo removed — click Save changes to apply");
+    });
+    bind("#copyContactCodeBtn", "click", function () {
+      var v = ($("#myContactCode") || {}).value || S.contactCode || "";
+      if (!v) { toast("Your code isn't loaded yet — reopen your profile."); return; }
+      copyText(v, "Pulse code copied — send it to someone you want to connect with");
+    });
+    bind("#resetContactCodeBtn", "click", function () {
+      confirmDialog("Reset your Pulse code?", "Your old code will stop working immediately. Anyone who hasn't used it yet will need the new one.").then(function (ok) {
+        if (!ok) return;
+        apiResetContactCode().then(function (d) {
+          if (d.contactCode) S.contactCode = d.contactCode;
+          if (d.user && d.user.contactCode) S.contactCode = d.user.contactCode;
+          var input = $("#myContactCode"); if (input) input.value = S.contactCode || "";
+          toast("New Pulse code generated ✓");
+        }).catch(function (err) { toast(err.message || "Couldn't reset your code."); });
+      });
+    });
     bind("#profileNewPw", "input", function (e) {
       $("#profileCurPwField").hidden = !e.target.value;
     });
@@ -2424,7 +2823,8 @@
       var patch = {
         name: $("#profileName").value.trim(),
         bio: $("#profileBio").value.trim(),
-        avatar: "",
+        pronouns: (($("#profilePronouns") || {}).value || "").trim(),
+        avatar: S.profileAvatarData || "",
         color: S.profileColor,
         status: ($("#profileStatus") || {}).value || "online",
         statusText: (($("#profileStatusText") || {}).value || "").trim()
@@ -2433,7 +2833,9 @@
       var newPw = $("#profileNewPw").value;
       if (newPw) { patch.currentPassword = $("#profileCurPw").value; patch.newPassword = newPw; }
       apiUpdateMe(patch).then(function (d) {
-        S.me = d.user; renderMyBits(); renderConversations(); renderChatHead();
+        S.me = d.user;
+        if (d.user && d.user.contactCode) S.contactCode = d.user.contactCode;
+        renderMyBits(); renderConversations(); renderChatHead();
         $("#profileModal").hidden = true;
         toast("Profile saved ✓");
       }).catch(function (err) { toast(err.message || "Couldn't save profile."); });

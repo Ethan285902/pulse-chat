@@ -35,6 +35,7 @@ html,body{height:100%}
   color:#fff;font-weight:800;font-size:1.02rem;flex:0 0 auto;position:relative;user-select:none}
 .avatar.small{width:34px;height:34px;font-size:.85rem}
 .avatar.large{width:64px;height:64px;font-size:1.5rem}
+.avatar img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
 .avatar .presence{position:absolute;right:1px;bottom:1px;width:12px;height:12px;border-radius:50%;
   background:var(--ok);border:2.5px solid var(--panel)}
 .avatar .presence.offline{background:#9a95b8}

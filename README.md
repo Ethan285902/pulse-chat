@@ -8,8 +8,10 @@
 - 🖥️ **Server:** `server.py` — zero-dependency Python (3.9+) using only the standard library
 
 There are no built-in demo accounts — Pulse starts empty. Open the app, tap **Create account** to
-make the first account, then share your Pulse link (the **Invite** button) so friends can register
-and chat with you. Tip: register a second account in a private browser window to test multi-device.
+make the first account, then share your Pulse link (the **Invite** button) so friends can register.
+To actually chat, swap **Pulse codes** (New chat → Add by code): only people you give your code to
+can request a chat with you, and you approve each request. Tip: register a second account in a
+private browser window to test multi-device.
 
 ---
 
@@ -159,6 +161,7 @@ Back up `data.json` and you’ve backed up the whole service. Delete it and Puls
 - **Read receipts** (✓✓), **unread badges** + tab-title counter, **typing indicators**
 - Search chats, and **search within a conversation** with jump-to-message highlights
 - Per-chat **pin / archive / mute** from the chat list and conversation info
+- **Custom names for people**: give anyone a private nickname (chat info → Custom name) that only you see
 
 **Group upgrades**
 - **Group photo**, **shareable invite link** (`/app?join=…`) anyone can use to join
@@ -170,8 +173,9 @@ Back up `data.json` and you’ve backed up the whole service. Delete it and Puls
 
 **Accounts & social**
 - Register / log in / log out (passwords hashed with PBKDF2; sessions are HttpOnly-cookie + token)
-- People directory with search, online presence (“Active now” / “Last seen …”)
-- Profiles: display name, bio, avatar emoji, avatar colour, password change
+- **No public directory**: add people by exchanging private **Pulse codes** (New chat → Add by code) and approving requests — strangers can't find or message you
+- Contacts with search, online presence (“Active now” / “Last seen …”)
+- Profiles: display name, **profile picture**, bio, pronouns, custom status, avatar colour (any colour), password change
 
 **Everywhere**
 - Real-time updates via Server-Sent Events (with polling fallback) — same account, every device

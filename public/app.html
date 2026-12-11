@@ -66,7 +66,7 @@
         <label class="search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="convSearch" type="search" placeholder="Search chats" aria-label="Search chats"></label>
       </div>
       <div class="side-actions">
-        <button class="btn btn-primary" id="newChatBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>New chat</button>
+        <button class="btn btn-primary" id="newChatBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>New chat <span class="unread-badge" id="contactBadge" hidden>0</span></button>
         <button class="btn btn-ghost" id="inviteBtn" type="button" title="Copy an invite link for friends"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/></svg>Invite</button>
         <button class="btn btn-ghost" id="savedBtn" type="button" title="Your saved messages"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>Saved</button>
       </div>
@@ -83,7 +83,7 @@
       <div class="empty-chat" id="emptyState">
         <span class="logo-mark" style="width:52px;height:52px;border-radius:14px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:26px;height:26px"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
         <h2>Select a conversation</h2>
-        <p>Choose a chat on the left, or start a new one.<br>To chat with someone new, tap <b>New chat</b> — and share the <b>Invite</b> link so they can create an account.</p>
+        <p>Choose a chat on the left, or start a new one.<br>To chat with someone new, tap <b>New chat</b>, send them the <b>Invite</b> link to create an account, then swap <b>Pulse codes</b> to connect.</p>
         <button class="btn btn-primary" id="emptyNewChatBtn" type="button">Start a new chat</button>
       </div>
 
@@ -135,17 +135,27 @@
     <div class="modal-head"><h2>Start a new chat</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
     <div class="modal-body">
       <div class="invite-box">
+        <b>Add someone by Pulse code</b>
+        <p class="hint" style="margin:.35rem 0 .7rem">Pulse isn't a public directory — nobody can find or message you unless you give them your code (your profile → <b>Your Pulse code</b>). Ask your friend for theirs, enter it here, and they approve your request before you can chat.</p>
+        <div style="display:flex;gap:.5rem">
+          <input id="contactCodeInput" type="text" inputmode="text" autocomplete="off" placeholder="Their code, e.g. K7P2-…-9QX4" aria-label="Their Pulse code">
+          <button class="btn btn-primary" id="sendContactRequestBtn" type="button">Send request</button>
+        </div>
+        <div class="field" style="margin:.6rem 0 0"><label for="contactCodeMsg">Optional note for them</label><input id="contactCodeMsg" type="text" maxlength="140" placeholder="e.g. Hi, it's Sam from work"></div>
+      </div>
+      <div id="contactRequests"></div>
+      <div class="invite-box">
         <b>Waiting on someone?</b>
-        <p class="hint" style="margin:.35rem 0 .7rem">People show up here once they have a Pulse account on this server. Share your invite link — they tap it, create a free account, and then appear in the list below.</p>
+        <p class="hint" style="margin:.35rem 0 .7rem">New to Pulse? Share this link so they can create an account — then swap Pulse codes above to connect.</p>
         <div style="display:flex;gap:.5rem">
           <input id="inviteLinkInput" type="text" readonly aria-label="Your Pulse invite link">
           <button class="btn btn-primary" id="copyInviteBtn" type="button">Copy link</button>
         </div>
       </div>
       <button class="btn btn-ghost" id="openGroupBtn" type="button" style="width:100%;margin-bottom:1rem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Create group chat</button>
-      <div class="field"><label for="userSearch">Find people</label><input id="userSearch" type="search" placeholder="Search by name or username"></div>
+      <div class="field"><label for="userSearch">Your contacts</label><input id="userSearch" type="search" placeholder="Search your contacts"></div>
       <div id="userList"></div>
-      <p class="hint" id="userListHint">Tap a person to open a direct chat with them.</p>
+      <p class="hint" id="userListHint">Tap a contact to open a direct chat with them. New people appear here after they accept your request.</p>
     </div>
   </div>
 </div>
@@ -155,7 +165,7 @@
     <div class="modal-head"><h2>Create group chat</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
     <div class="modal-body">
       <div class="field"><label for="groupName">Group name</label><input id="groupName" type="text" placeholder="e.g. Weekend crew" maxlength="60"></div>
-      <div class="field"><label for="groupSearch">Add people (tap to select)</label><input id="groupSearch" type="search" placeholder="Search people"></div>
+      <div class="field"><label for="groupSearch">Add contacts (tap to select)</label><input id="groupSearch" type="search" placeholder="Search your contacts"></div>
       <div id="groupUserList"></div>
     </div>
     <div class="modal-foot">
@@ -169,17 +179,27 @@
   <div class="modal" role="dialog" aria-modal="true" aria-label="Your profile">
     <div class="modal-head"><h2>Your profile and settings</h2><button class="icon-btn modal-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
     <div class="modal-body">
-      <div style="display:flex;gap:1rem;align-items:center;margin-bottom:1.1rem">
+      <div style="display:flex;gap:1rem;align-items:flex-start;margin-bottom:1.1rem">
         <span class="avatar large" id="profileAvatarPreview">?</span>
-        <div style="flex:1">
+        <div style="flex:1;min-width:0">
+          <label style="display:block;font-size:.82rem;font-weight:700;margin-bottom:.4rem;color:var(--muted)">Profile picture</label>
+          <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:.8rem">
+            <button class="btn btn-primary" id="profilePhotoBtn" type="button">Upload photo</button>
+            <button class="btn btn-ghost" id="removeProfilePhotoBtn" type="button" hidden>Remove</button>
+          </div>
+          <input type="file" id="profilePhotoInput" hidden accept="image/*">
           <label style="display:block;font-size:.82rem;font-weight:700;margin-bottom:.4rem;color:var(--muted)">Avatar colour</label>
-          <div class="color-swatches" id="colorSwatches"></div>
+          <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
+            <div class="color-swatches" id="colorSwatches"></div>
+            <input type="color" id="profileColorCustom" value="#6d28d9" title="Pick any colour" aria-label="Pick any avatar colour" style="width:38px;height:34px;border:1.5px solid var(--border);border-radius:10px;background:var(--panel);padding:2px;cursor:pointer">
+          </div>
         </div>
       </div>
       <form id="profileForm">
         <div class="field"><label for="profileName">Display name</label><input id="profileName" type="text" maxlength="60" required></div>
         <div class="field"><label>Username</label><input id="profileUsername" type="text" disabled></div>
         <div class="field"><label for="profileBio">Bio</label><input id="profileBio" type="text" maxlength="160" placeholder="A few words about you"></div>
+        <div class="field"><label for="profilePronouns">Pronouns (optional)</label><input id="profilePronouns" type="text" maxlength="24" placeholder="e.g. she/her, he/him, they/them"></div>
         <div class="field"><label for="profileStatus">Status</label>
           <select id="profileStatus" style="width:100%;padding:.65rem;border:1.5px solid var(--border);border-radius:12px;background:var(--panel);color:var(--text)">
             <option value="online">Online</option>
@@ -188,6 +208,14 @@
             <option value="invisible">Invisible (appear offline)</option>
           </select></div>
         <div class="field"><label for="profileStatusText">Custom status</label><input id="profileStatusText" type="text" maxlength="80" placeholder="e.g. In a meeting, back at 3"></div>
+        <div class="field"><label for="myContactCode">Your Pulse code — share this to be added</label>
+          <div style="display:flex;gap:.5rem">
+            <input id="myContactCode" type="text" readonly style="font-family:ui-monospace,Menlo,monospace;letter-spacing:.06em" aria-label="Your Pulse code">
+            <button class="btn btn-primary" id="copyContactCodeBtn" type="button">Copy</button>
+          </div>
+          <p class="hint" style="margin:.45rem 0 .6rem">Only people you give this code to can send you a chat request, and you approve each one. Resetting stops the old code working.</p>
+          <button class="btn btn-ghost" id="resetContactCodeBtn" type="button">Reset my code</button>
+        </div>
         <div class="field"><label for="profileNewPw">New password (leave blank to keep)</label><input id="profileNewPw" type="password" autocomplete="new-password" placeholder="••••••••"></div>
         <div class="field" id="profileCurPwField" hidden><label for="profileCurPw">Current password (needed to change it)</label><input id="profileCurPw" type="password" autocomplete="current-password"></div>
         <button class="btn btn-primary" type="submit" style="width:100%">Save changes</button>
