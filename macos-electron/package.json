@@ -1,0 +1,9 @@
+{
+  "name": "pulse",
+  "productName": "Pulse",
+  "version": "1.4.0",
+  "description": "Pulse Chat for Mac — Chromium (Electron) shell around the Pulse web app.",
+  "main": "main.js",
+  "author": "Ethan285902",
+  "license": "MIT"
+}

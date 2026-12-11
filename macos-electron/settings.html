@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pulse Settings</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "SF Pro Text", sans-serif; margin: 0; padding: 20px 22px; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  p { font-size: 13px; opacity: .75; margin: 0 0 16px; line-height: 1.45; }
+  label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px; opacity: .85; }
+  input[type="url"] { width: 100%; padding: 9px 11px; font-size: 14px; border-radius: 9px; border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.12); color: inherit; }
+  #mode { font-size: 12.5px; margin: 10px 0 18px; opacity: .8; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; font-size: 13px; padding: 8px 14px; border-radius: 9px; border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.15); color: inherit; cursor: pointer; }
+  button.primary { background: #6d28d9; border-color: #6d28d9; color: #fff; }
+  button:active { transform: scale(.98); }
+  .hint { font-size: 12px; opacity: .65; margin-top: 14px; line-height: 1.45; }
+</style>
+</head>
+<body>
+  <h1>Pulse Settings</h1>
+  <p>By default Pulse loads the hosted server, so you log into the same account everywhere. Enter a different Pulse address only if you run your own server.</p>
+  <label for="serverURL">Custom server address (leave empty for the Pulse hosted server)</label>
+  <input id="serverURL" type="url" spellcheck="false" placeholder="https://your-pulse-server.example">
+  <div id="mode">Loading…</div>
+  <div class="row">
+    <button id="saveCustom" class="primary">Save custom address</button>
+    <button id="useDefault">Use Pulse hosted</button>
+    <button id="useLocal">Use built-in local server</button>
+  </div>
+  <p class="hint">“Built-in local server” runs Pulse only on this Mac (offline, python3 required) and stores chats in <code>~/Library/Application Support/pulse/data.json</code>. Version is shown in the Pulse menu → About.</p>
+  <script src="./settings.js"></script>
+</body>
+</html>

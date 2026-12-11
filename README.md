@@ -23,9 +23,11 @@ private browser window to test multi-device.
 1. Unzip `Pulse-macOS.zip` and move **Pulse.app** into your **Applications** folder.
 2. First launch only: **right-click Pulse → Open** once (it's ad-hoc signed, so Gatekeeper
    warns the first time).
-3. In the app, click the **gear button** and enter your hosted Pulse address
-   (e.g. `https://your-name.onrender.com`) to chat with anyone anywhere — or leave it
-   empty to run the built-in server on that Mac only. See `macos/README.md`.
+3. Just log in with your Pulse password — the live hosted server is baked into the
+   app by default, so everyone lands on the same hosted accounts. (v1.4.0+ runs on
+   Chromium/Electron, not WebKit; the ~114 MB download is mostly Chromium.)
+   Only use **Pulse → Settings… (⌘,)** if you run your own server or want the
+   built-in offline server on that Mac only. See `macos-electron/README.md`.
 
 ---
 
@@ -88,11 +90,13 @@ Installed, Pulse opens full-screen like a native app, stays signed in, and its s
 Pulse also ships as a real desktop app in its own native window — no
 browser needed, no Edge/Chrome tab.
 
-- **Mac (native Xcode/Swift app, v1.3.0+):** `macos/PulseMac.xcodeproj`
-  is a SwiftUI + WKWebView app (242 KB download). Point it at your
-  always-on hosted server (gear button) to chat with anyone anywhere,
-  or leave it blank and it runs the bundled server on that Mac only.
-  Build with `./scripts/build-mac-xcode.sh`. See `macos/README.md`.
+- **Mac (Chromium/Electron app, v1.4.0+):** `macos-electron/` is an
+  Electron shell (bundled Chromium 156, ~114 MB zip) around the web UI.
+  The live hosted server is baked in as the default, so installs log
+  into the same hosted accounts everywhere; Settings (⌘,) can switch
+  to a custom server or the bundled offline local server. Build with
+  `./scripts/build-mac-electron.sh`. See `macos-electron/README.md`.
+  (The older native Swift/WKWebView app remains in `macos/`.)
 - **Windows/Linux (Python builds, v1.2.0):** `desktop_app.py` embeds
   the server and opens it natively (Qt WebEngine on Windows,
   pywebview on macOS/Linux). The Windows build bundles everything it
