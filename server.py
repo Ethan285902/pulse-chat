@@ -1889,6 +1889,8 @@ class Handler(BaseHTTPRequestHandler):
             if method in ("PATCH", "PUT"):
                 if msg["senderId"] != me["id"] or msg.get("deleted"):
                     self.send_json(403, {"error": "You can only edit your own messages."}); return True
+                if msg.get("poll"):
+                    self.send_json(400, {"error": "Polls can't be edited."}); return True
                 body, err = self.read_body()
                 if err: self.send_json(err[0], err[1]); return True
                 text = str(body.get("text", "")).strip()[:4000]
@@ -1896,6 +1898,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": "Message can't be empty."}); return True
                 msg["text"] = text
                 msg["editedAt"] = now_ms()
+                msg["mentions"] = parse_mentions(text, conv)
                 save_db()
                 view = message_view(msg)
                 broadcast_to_conv("message_updated", {"message": view, "convId": conv["id"]}, conv)

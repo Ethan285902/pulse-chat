@@ -24,6 +24,10 @@
   var ICON_PHONE = '<svg ' + SVG_ATTRS + '><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
   var ICON_VIDEO = '<svg ' + SVG_ATTRS + '><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>';
   var ICON_STOP = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
+  var ICON_EDIT = '<svg ' + SVG_ATTRS + '><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+  var ICON_CHECK = '<svg ' + SVG_ATTRS + '><path d="M20 6 9 17l-5-5"/></svg>';
+  var ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>';
+  var COARSE_POINTER = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
 
   var S = {
     mode: "local",            // "server" | "local"
@@ -39,6 +43,7 @@
     emojiTarget: "composer", // or "react"
     reactMsgId: null,
     editingId: null,
+    suppressClickUntil: 0,   // set after long-press so the trailing tap doesn't also fire
     groupSelected: {},       // userId -> true
     profileColor: "",
     authMode: "login",
@@ -582,6 +587,7 @@
   function apiEdit(msgId, text) {
     if (!serverMode()) return localMsgAction(msgId, function (db, me, m) {
       if (m.senderId !== me.id) throw new Error("You can only edit your own messages.");
+      if (m.poll || !String(m.text || "").trim()) throw new Error("Only messages with text can be edited.");
       m.text = String(text).trim().slice(0, 4000); m.editedAt = Date.now();
       localBroadcast("message_updated", { message: m, convId: m.convId });
       return Promise.resolve(JSON.parse(JSON.stringify(m)));
@@ -1067,7 +1073,8 @@
         '<span class="msg-actions">' +
         '<button type="button" data-act="react" data-msg="' + esc(msg.id) + '" title="React">' + ICON_SMILE + "</button>" +
         '<button type="button" data-act="reply" data-msg="' + esc(msg.id) + '" title="Reply">' + ICON_REPLY + "</button>" +
-        '<button type="button" data-act="menu" data-msg="' + esc(msg.id) + '" title="More actions">' + ICON_DOTS + "</button></span>";
+        (mine && msg.text && !msg.poll ? '<button type="button" data-act="edit" data-msg="' + esc(msg.id) + '" title="Edit message" aria-label="Edit message">' + ICON_EDIT + "</button>" : "") +
+        '<button type="button" data-act="menu" data-msg="' + esc(msg.id) + '" title="More actions" aria-label="More actions">' + ICON_DOTS + "</button></span>";
       html += '<div class="msg-row' + (mine ? " me" : "") + (grouped ? " grouped" : "") + '" id="msg_' + esc(msg.id) + '">' +
         actions +
         '<span class="msg-stack">' +
@@ -1120,6 +1127,7 @@
     S.activeId = convId;
     S.replyTo = null; S.pendingFiles = [];
     hideMentionBox();
+    cancelEdit();
     $("#replyBar").hidden = true; renderAttachTray();
     document.body.classList.add("chat-open");
     $("#emptyState").hidden = true;
@@ -1548,6 +1556,36 @@
     $("#replyText").textContent = msg.deleted ? "Message deleted" : (msg.text || (msg.attachments && msg.attachments.length ? "Attachment" : ""));
     $("#replyBar").hidden = false;
   }
+  // Inline editing in the composer: tap the pencil on your message (or
+  // Edit in its menu), fix the typo, tap the ✓ / press Enter to save.
+  // Works identically with mouse and touch — no modal, no hover needed.
+  function startEdit(msg) {
+    if (!msg) return;
+    if (msg.deleted || msg.poll || !String(msg.text || "").trim()) {
+      toast("Only messages with text can be edited."); return;
+    }
+    S.editingId = msg.id;
+    setReply(null);
+    closeContext();
+    $("#editPreview").textContent = msg.text.length > 80 ? msg.text.slice(0, 80) + "…" : msg.text;
+    $("#editBar").hidden = false;
+    var ta = $("#composerInput");
+    ta.value = msg.text; autoGrow(ta); ta.focus();
+    try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) {}
+    var btn = $("#sendBtn");
+    btn.innerHTML = ICON_CHECK; btn.title = "Save edit"; btn.setAttribute("aria-label", "Save edit");
+    var row = document.getElementById("msg_" + msg.id);
+    if (row) row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  function cancelEdit() {
+    if (!S.editingId) return;
+    S.editingId = null;
+    var bar = $("#editBar"); if (bar) bar.hidden = true;
+    var ta = $("#composerInput");
+    if (ta) { ta.value = ""; autoGrow(ta); }
+    var btn = $("#sendBtn");
+    if (btn) { btn.innerHTML = ICON_SEND; btn.title = "Send"; btn.setAttribute("aria-label", "Send"); }
+  }
   function renderAttachTray() {
     var tray = $("#attachTray");
     if (!S.pendingFiles.length) { tray.hidden = true; tray.innerHTML = ""; return; }
@@ -1596,6 +1634,23 @@
     var ta = $("#composerInput");
     var text = ta.value;
     if (!S.activeId) { toast("Pick a conversation first."); return; }
+    if (S.editingId) {
+      var edited = text.trim();
+      if (!edited) { toast("Message can't be empty — or cancel the edit."); return; }
+      if (S.pendingFiles.length) { toast("Remove the attachment to save your edit (edits are text-only)."); return; }
+      var ebtn = $("#sendBtn"); ebtn.disabled = true;
+      apiEdit(S.editingId, edited).then(function (m) {
+        for (var i = 0; i < S.messages.length; i++) if (S.messages[i].id === m.id) S.messages[i] = m;
+        cancelEdit();
+        renderMessages(true); refreshConversations();
+        ebtn.disabled = false; ta.focus();
+        toast("Message edited ✓");
+      }).catch(function (err) {
+        ebtn.disabled = false;
+        toast(err.message || "Couldn't save your edit.");
+      });
+      return;
+    }
     if (!text.trim() && !S.pendingFiles.length) return;
     if (!S.pendingFiles.length && text.trim().charAt(0) === "/") {
       var transformed = slashCommand(text);
@@ -1741,7 +1796,7 @@
       '<button type="button" data-act="forward">Forward</button>' +
       '<button type="button" data-act="save">' + (msg.saved ? "Unsave" : "Save message") + "</button>" +
       '<button type="button" data-act="pin">' + (activeConv() && activeConv().pinnedMessageId === msg.id ? "Unpin message" : "Pin message") + "</button>" +
-      (mine ? '<button type="button" data-act="edit">Edit message</button>' : "") +
+      (mine && msg.text && !msg.poll ? '<button type="button" data-act="edit">✎&nbsp; Edit message</button>' : "") +
       '<button type="button" data-act="copy">Copy text</button>' +
       (mine ? '<button type="button" data-act="delete" class="danger">Delete message</button>' : "") +
       '<button type="button" data-act="close">Close</button>';
@@ -1751,11 +1806,8 @@
   function doMessageAction(act, msgId) {
     var msg = findMsg(msgId); if (!msg) return;
     if (act === "react") { toggleEmojiPanel("react", msgId); return; }
-    if (act === "reply") { setReply(msg); $("#composerInput").focus(); return; }
-    if (act === "edit") {
-      S.editingId = msgId; $("#editText").value = msg.text || "";
-      openModal("#editModal"); setTimeout(function () { $("#editText").focus(); }, 60); return;
-    }
+    if (act === "reply") { cancelEdit(); setReply(msg); $("#composerInput").focus(); return; }
+    if (act === "edit") { startEdit(msg); return; }
     if (act === "copy") {
       var done = function () { toast("Copied to clipboard"); };
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(msg.text || "").then(done, done);
@@ -2591,10 +2643,12 @@
     ta.addEventListener("click", function () { updateMentionBox(ta); });
     ta.addEventListener("keydown", function (e) {
       if (mentionKeydown(e)) return;
+      if (e.key === "Escape" && S.editingId) { e.preventDefault(); cancelEdit(); return; }
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendCurrent(); }
     });
     bind("#sendBtn", "click", sendCurrent);
     bind("#cancelReplyBtn", "click", function () { setReply(null); });
+    bind("#cancelEditBtn", "click", function () { cancelEdit(); $("#composerInput").focus(); });
     bind("#emojiBtn", "click", function () { toggleEmojiPanel("composer", null); });
     bind("#emojiPanel", "click", function (e) {
       if (e.target.closest("[data-upload-emoji]")) { $("#emojiFile").click(); return; }
@@ -2633,6 +2687,7 @@
     bind("#micBtn", "click", toggleRecording);
 
     bind("#messages", "click", function (e) {
+      if (Date.now() < (S.suppressClickUntil || 0)) return; // trailing tap after long-press
       var vote = e.target.closest("[data-vote]");
       if (vote) {
         apiVote(vote.getAttribute("data-msg"), parseInt(vote.getAttribute("data-vote"), 10)).then(function (m) {
@@ -2657,7 +2712,44 @@
         return;
       }
       var quote = e.target.closest(".reply-quote[data-scrollto]");
-      if (quote) scrollToMessage(quote.getAttribute("data-scrollto"));
+      if (quote) { scrollToMessage(quote.getAttribute("data-scrollto")); return; }
+      // Touch: tapping a message reveals its actions (React / Reply /
+      // Edit / More) — there's no hover on iPad. Tap again to hide.
+      if (COARSE_POINTER) {
+        var row = e.target.closest(".msg-row");
+        if (row && !e.target.closest("a,audio,video")) {
+          var wasShown = row.classList.contains("show-actions");
+          $$(".msg-row.show-actions").forEach(function (r) { r.classList.remove("show-actions"); });
+          if (!wasShown) row.classList.add("show-actions");
+        }
+      }
+    });
+    // Long-press a message (touch) opens the full menu, like right-click.
+    var msgBox = $("#messages"), lpTimer = null, lpX = 0, lpY = 0;
+    function lpCancel() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } }
+    msgBox.addEventListener("pointerdown", function (e) {
+      if (e.pointerType === "mouse") return;
+      var row = e.target.closest && e.target.closest(".msg-row");
+      if (!row) return;
+      lpX = e.clientX; lpY = e.clientY; lpCancel();
+      lpTimer = setTimeout(function () {
+        lpTimer = null;
+        S.suppressClickUntil = Date.now() + 800;
+        $$(".msg-row.show-actions").forEach(function (r) { r.classList.remove("show-actions"); });
+        openMessageMenu(row.id.replace(/^msg_/, ""));
+        if (navigator.vibrate) { try { navigator.vibrate(10); } catch (err) {} }
+      }, 420);
+    });
+    msgBox.addEventListener("pointermove", function (e) {
+      if (lpTimer && (Math.abs(e.clientX - lpX) > 12 || Math.abs(e.clientY - lpY) > 12)) lpCancel();
+    });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(function (t) { msgBox.addEventListener(t, lpCancel); });
+    msgBox.addEventListener("contextmenu", function (e) {
+      var row = e.target.closest && e.target.closest(".msg-row");
+      if (!row) return;
+      e.preventDefault();
+      S.suppressClickUntil = Date.now() + 800;
+      openMessageMenu(row.id.replace(/^msg_/, ""));
     });
     bind("#contextSheet", "click", function (e) {
       var sheet = $("#contextSheet"), mid = sheet.dataset.msgId;
@@ -2673,6 +2765,7 @@
     bind("#lightboxClose", "click", function () { $("#lightbox").hidden = true; });
     bind("#lightbox", "click", function (e) { if (e.target.id === "lightbox") $("#lightbox").hidden = true; });
     document.addEventListener("click", function (e) {
+      if (Date.now() < (S.suppressClickUntil || 0)) return; // don't instantly close a just-opened long-press menu
       var sheet = $("#contextSheet");
       if (!sheet.hidden && !e.target.closest("#contextSheet") && !e.target.closest("[data-act='menu']")) closeContext();
     });
@@ -2680,7 +2773,8 @@
       if (e.key !== "Escape") return;
       closeContext();
       $("#lightbox").hidden = true;
-      ["#usersModal", "#groupModal", "#profileModal", "#infoModal", "#searchModal", "#editModal", "#pollModal", "#forwardModal", "#savedModal"].forEach(function (sel) { $(sel).hidden = true; });
+      ["#usersModal", "#groupModal", "#profileModal", "#infoModal", "#searchModal", "#pollModal", "#forwardModal", "#savedModal"].forEach(function (sel) { $(sel).hidden = true; });
+      cancelEdit();
     });
 
     // generic modal close buttons + overlay clicks
@@ -2858,17 +2952,6 @@
         e.target.checked = "Notification" in window && Notification.permission === "granted";
         toast("To turn notifications fully off, block them in your browser’s site settings.");
       }
-    });
-
-    // edit modal
-    bind("#saveEditBtn", "click", function () {
-      var text = $("#editText").value.trim();
-      if (!text) { toast("Message can't be empty."); return; }
-      apiEdit(S.editingId, text).then(function (m) {
-        for (var i = 0; i < S.messages.length; i++) if (S.messages[i].id === m.id) S.messages[i] = m;
-        renderMessages(true); refreshConversations();
-        $("#editModal").hidden = true; toast("Message edited ✓");
-      }).catch(function (err) { toast(err.message); });
     });
 
     // auth

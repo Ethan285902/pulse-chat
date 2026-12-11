@@ -1,6 +1,7 @@
 /* Pulse app */
-html,body{height:100%}
-.app-shell{height:100%;display:flex;flex-direction:column;background:var(--bg)}
+:root{--chat-col:920px} /* centred reading column on wide/tablet screens */
+html,body{height:100%;height:100dvh;overscroll-behavior:none}
+.app-shell{height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--bg)}
 .offline-banner{background:#92400e;color:#fff;text-align:center;font-size:.85rem;font-weight:600;padding:.45rem 1rem;flex:0 0 auto}
 .app-main{display:grid;grid-template-columns:350px 1fr;flex:1;min-height:0}
 
@@ -71,13 +72,13 @@ html,body{height:100%}
 
 /* ---------- chat pane ---------- */
 .chat-pane{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg)}
-.chat-head{display:flex;align-items:center;gap:.7rem;padding:.65rem 1rem;background:var(--panel);border-bottom:1px solid var(--border)}
+.chat-head{display:flex;align-items:center;gap:.7rem;padding:.65rem max(1rem,calc((100% - var(--chat-col))/2));background:var(--panel);border-bottom:1px solid var(--border)}
 .chat-head .who{flex:1;min-width:0;text-align:left;background:none;border:0;color:var(--text);padding:0}
 .chat-head .who b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chat-head .who span{font-size:.82rem;color:var(--muted)}
 .chat-head .who span.online-t{color:var(--ok);font-weight:650}
 .back-btn{display:none}
-.messages{flex:1;overflow-y:auto;padding:1.2rem 1rem .6rem;display:flex;flex-direction:column;gap:.15rem}
+.messages{flex:1;overflow-y:auto;padding:1.2rem max(1rem,calc((100% - var(--chat-col))/2)) .6rem;display:flex;flex-direction:column;gap:.15rem;-webkit-overflow-scrolling:touch}
 .day-divider{align-self:center;background:var(--panel2);color:var(--muted);font-size:.75rem;font-weight:700;
   padding:.3rem .8rem;border-radius:999px;margin:.8rem 0 .5rem}
 .msg-row{display:flex;gap:.5rem;max-width:min(72%,640px);align-self:flex-start;position:relative}
@@ -112,14 +113,14 @@ html,body{height:100%}
 .reaction-chip.mine{border-color:var(--accent);background:var(--panel2);font-weight:700}
 .msg-actions{position:absolute;top:-14px;display:none;gap:2px;background:var(--panel);border:1px solid var(--border);
   border-radius:999px;padding:2px;box-shadow:var(--shadow);z-index:5}
-.msg-row:hover .msg-actions,.msg-row:focus-within .msg-actions{display:flex}
+.msg-row:hover .msg-actions,.msg-row:focus-within .msg-actions,.msg-row.show-actions .msg-actions{display:flex}
 .msg-row:not(.me) .msg-actions{left:8px}
 .me .msg-actions{right:8px}
 .msg-actions button{border:0;background:transparent;width:30px;height:30px;border-radius:50%;font-size:.9rem;color:var(--muted)}
 .msg-actions button:hover{background:var(--panel2);color:var(--text)}
 .msg-flash{animation:flash 1.4s ease}
 @keyframes flash{0%,60%{filter:brightness(1.5)}100%{filter:none}}
-.typing-bar{height:26px;padding:0 1.2rem;font-size:.82rem;color:var(--muted);display:flex;align-items:center;gap:.45rem}
+.typing-bar{height:26px;padding:0 max(1.2rem,calc((100% - var(--chat-col))/2));font-size:.82rem;color:var(--muted);display:flex;align-items:center;gap:.45rem}
 .typing-dots{display:inline-flex;gap:4px}.typing-dots span{width:6px;height:6px;border-radius:50%;background:var(--accent);animation:blink 1.2s infinite}
 .typing-dots span:nth-child(2){animation-delay:.2s}.typing-dots span:nth-child(3){animation-delay:.4s}
 .empty-chat{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.6rem;color:var(--muted);text-align:center;padding:2rem}
@@ -127,7 +128,8 @@ html,body{height:100%}
 .empty-chat h2{color:var(--text);margin:0}
 
 /* ---------- composer ---------- */
-.composer-wrap{background:var(--panel);border-top:1px solid var(--border);padding:.6rem .8rem calc(.6rem + env(safe-area-inset-bottom))}
+.composer-wrap{background:var(--panel);border-top:1px solid var(--border);padding:.6rem max(.8rem,calc((100% - var(--chat-col))/2)) calc(.6rem + env(safe-area-inset-bottom))}
+.edit-bar{background:var(--accent-soft);border:1px solid var(--border)}
 .reply-bar{display:flex;align-items:center;gap:.6rem;background:var(--panel2);border-radius:12px;padding:.5rem .8rem;margin-bottom:.55rem;font-size:.87rem}
 .reply-bar .txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .reply-bar .txt b{display:block;font-size:.76rem;color:var(--accent)}
@@ -162,7 +164,7 @@ html,body{height:100%}
 .context-sheet button.danger{color:var(--danger)}
 .context-sheet .react-row{display:flex;gap:.3rem;padding:.4rem;flex-wrap:wrap}
 .context-sheet .react-row button{font-size:1.5rem;padding:.4rem .6rem}
-@media(min-width:700px){.context-sheet{left:auto;right:24px;bottom:24px;width:300px}}
+@media(min-width:700px){.context-sheet{left:auto;right:calc(24px + env(safe-area-inset-right));bottom:calc(24px + env(safe-area-inset-bottom));width:300px}}
 
 /* ---------- modals ---------- */
 .modal-overlay{position:fixed;inset:0;background:rgba(10,6,30,.55);backdrop-filter:blur(3px);z-index:60;
@@ -213,17 +215,44 @@ mark{background:#fde68a;color:#17132b;border-radius:3px;padding:0 1px}
 .lightbox img{max-width:100%;max-height:88dvh;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.6)}
 .lightbox .close{position:absolute;top:14px;right:16px;width:42px;height:42px;border-radius:50%;border:0;background:rgba(255,255,255,.15);color:#fff;font-size:1.2rem}
 
-/* ---------- mobile ---------- */
-@media(max-width:760px){
+/* ---------- tablets (iPad portrait + landscape) ----------
+   Two panes from 700px up so every iPad (mini portrait 744px through
+   Pro landscape) gets the same split layout; the sidebar scales with
+   the screen so the chat pane never gets squeezed. */
+@media(min-width:700px) and (max-width:1180px){
+  .app-main{grid-template-columns:clamp(280px,30vw,330px) 1fr}
+  .msg-row{max-width:min(78%,640px)}
+  .bubble{font-size:1rem}
+  .side-actions .btn{padding:.55rem .45rem;font-size:.86rem}
+  .side-head .logo{font-size:1.05rem}
+  .conv-item{padding:.75rem .6rem}
+}
+@media(min-width:1181px){.msg-row{max-width:min(70%,680px)}}
+
+/* ---------- touch devices: roomy targets, no iOS focus-zoom ---------- */
+@media(pointer:coarse){
+  .icon-btn{width:44px;height:44px}
+  .msg-actions{padding:3px;gap:2px}
+  .msg-actions button{width:40px;height:40px;font-size:1rem}
+  .send-btn{width:48px;height:48px}
+  .btn{min-height:44px}
+  .context-sheet button{padding:1rem}
+  .reaction-chip{padding:.3rem .7rem}
+  .msg-row{-webkit-touch-callout:none}
+  input,textarea,select{font-size:16px} /* <16px makes iOS Safari zoom on focus */
+}
+
+/* ---------- phones / small screens ---------- */
+@media(max-width:699px){
   .app-main{grid-template-columns:1fr}
   .sidebar{border-right:0}
   .chat-pane{position:fixed;inset:0;z-index:40;transform:translateX(100%);transition:transform .22s ease}
   body.chat-open .chat-pane{transform:translateX(0)}
   .back-btn{display:inline-flex}
   .msg-row{max-width:84%}
-  .modal{border-radius:22px 22px 0 0}
+  .modal{border-radius:22px 22px 0 0;padding-bottom:calc(1.3rem + env(safe-area-inset-bottom))}
 }
-@media(min-width:761px){.chat-pane{position:relative}}
+@media(min-width:700px){.chat-pane{position:relative}}
 
 /* ---------- v1.1: pins, polls, mentions, calls, push ---------- */
 .archived-btn{display:block;margin:0 1rem .7rem;padding:.5rem .8rem;border:1px solid var(--border);background:transparent;border-radius:10px;color:var(--muted);font-size:.82rem;font-weight:600;text-align:left}
@@ -231,7 +260,7 @@ mark{background:#fde68a;color:#17132b;border-radius:3px;padding:0 1px}
 .conv-flag{display:inline-flex;color:var(--muted);vertical-align:-3px;margin-left:.35rem}
 .conv-flag svg{width:14px;height:14px}
 .unread-badge.muted-badge{background:#9a95b8}
-.pinned-bar{display:flex;align-items:center;gap:.5rem;width:100%;border:0;border-bottom:1px solid var(--border);background:var(--accent-soft);color:var(--text);padding:.45rem 1rem;font-size:.82rem;text-align:left}
+.pinned-bar{display:flex;align-items:center;gap:.5rem;width:100%;border:0;border-bottom:1px solid var(--border);background:var(--accent-soft);color:var(--text);padding:.45rem max(1rem,calc((100% - var(--chat-col))/2));font-size:.82rem;text-align:left}
 .pinned-bar svg{width:15px;height:15px;flex:0 0 auto;color:var(--accent)}
 .pinned-bar b{flex:0 0 auto}
 .pinned-bar span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
