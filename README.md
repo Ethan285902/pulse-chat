@@ -13,6 +13,20 @@ and chat with you. Tip: register a second account in a private browser window to
 
 ---
 
+## ⬇️ Download for Mac
+
+**[⬇️ Download Pulse for macOS](https://github.com/Ethan285902/pulse-chat/releases/latest/download/Pulse-macOS.zip)**
+(that link always points to the newest release)
+
+1. Unzip `Pulse-macOS.zip` and move **Pulse.app** into your **Applications** folder.
+2. First launch only: **right-click Pulse → Open** once (it's ad-hoc signed, so Gatekeeper
+   warns the first time).
+3. In the app, click the **gear button** and enter your hosted Pulse address
+   (e.g. `https://your-name.onrender.com`) to chat with anyone anywhere — or leave it
+   empty to run the built-in server on that Mac only. See `macos/README.md`.
+
+---
+
 ## Quick start
 
 ### Option A — Mac / Linux / Windows (Python only)
