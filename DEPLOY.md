@@ -6,6 +6,7 @@ static files in `public/`. All accounts and messages live in one file,
 
 | Route | Cost | Runs when your Mac is off? | Best for |
 |---|---|---|---|
+| 0. Render free tier + GitHub-synced data | **Free, no card** | **Yes** (wakes in ~1 min) | No-card always-available hosting |
 | 1. Cloudflare Tunnel (from your Mac) | Free | No | Quick public link to test with friends |
 | 2. Fly.io | ~$2–5/mo (often free allowance) | **Yes** | Easiest always-on option |
 | 3. VPS + Docker + Caddy | ~$4–6/mo | **Yes** | Cheapest long-term, your own domain |
@@ -29,6 +30,59 @@ have them removed automatically on first boot after upgrading.)
 
 Back up `data.json` regularly — it *is* your entire database (copy the
 file, or the Docker volume: `docker compose exec pulse cp /data/data.json /data/backup.json`).
+
+---
+
+## Route 0 — Free, no card: Render free tier (recommended if you won't use a card)
+
+Render's free web service needs **no credit card**, gives you an
+`https://….onrender.com` address (so installable PWA, push and calls
+work), and runs this exact Python server from the repo. Two catches,
+both handled:
+
+- **It sleeps after ~15 minutes** with no visitors. The next person
+  to open the link waits about a minute while it wakes (Render shows
+  a loading page). Free allowance is 750 instance-hours/month.
+- **Its disk is wiped on every sleep.** Pulse therefore syncs its
+  whole database to a private GitHub repo: set `PULSE_GITHUB_SYNC`
+  (already `Ethan285902/pulse-data` in `render.yaml` — that private
+  repo exists and is ready) and `PULSE_GITHUB_TOKEN`, and the server
+  loads `data.json` from GitHub on boot and pushes back every save
+  (debounced, as a single force-updated commit — history doesn't
+  grow). Verified working: register → wipe local file → restart →
+  the account is back from GitHub.
+
+Steps (~10 minutes, no card anywhere):
+
+1. **Make a token for the sync repo** (only you can do this): GitHub →
+   Settings → Developer settings → Fine-grained tokens → *Generate
+   new token*. Resource owner: your account; Repository access:
+   **Only select repositories → `pulse-data`**; Permissions →
+   Repository permissions → **Contents: Read and write** (Metadata
+   read is automatic). No expiry, or pick a long one. Copy it once.
+2. Go to <https://render.com>, sign up with GitHub (no card), then
+   **New → Blueprint**, pick `Ethan285902/pulse-chat`, branch `main`.
+   Render reads `render.yaml`: Python web service, **Free** instance.
+3. When prompted, set `PULSE_GITHUB_TOKEN` to the token from step 1
+   (`PULSE_GITHUB_SYNC` and `PULSE_DATA` are prefilled by the
+   blueprint). Apply — first deploy takes a few minutes.
+4. Open your `https://pulse-chat-….onrender.com` address → `/app` →
+   **Create account** (first registration wins, as usual). If the
+   first load sits on a Render "waking up" page for ~1 minute, that's
+   the free-instance cold start — normal after idle periods.
+5. In the Mac app: gear button → server
+   `https://pulse-chat-….onrender.com` → **Save**. Share the link
+   with friends (any browser works too).
+6. **Updates:** just push to `main` — Render redeploys automatically.
+   **Backups:** your data is the `data.json` file in the private
+   `pulse-data` repo; download it from GitHub any time.
+
+Honest limits: messages may pause for ~1 minute after long idle
+periods (waking); if the token is revoked/expired the server logs
+`GitHub data sync failed` in Render's **Logs** and runs on its local
+cache only until the disk next wipes — re-set the token then. If you
+later want true 24/7 with zero wake delay and don't mind a card
+verification, Route 4 (Oracle) remains the upgrade path.
 
 ---
 

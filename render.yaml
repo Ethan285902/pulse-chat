@@ -1,0 +1,23 @@
+# Render Blueprint — free, no credit card (see DEPLOY.md Route 0).
+# Render's free web service spins down after ~15 min idle and its
+# disk is ephemeral, so Pulse syncs its database to a private GitHub
+# repo (PULSE_GITHUB_SYNC) and reloads it on every wake.
+# Deploy: render.com -> New -> Blueprint -> this repo, instance type
+# Free, then set the two env vars below when prompted.
+services:
+  - type: web
+    name: pulse-chat
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: PULSE_DATA
+        value: /tmp/pulse-data.json
+      - key: PULSE_GITHUB_SYNC
+        value: Ethan285902/pulse-data
+      # Fine-grained PAT scoped to the pulse-data repo only
+      # (Contents: read/write). Created by the account owner.
+      - key: PULSE_GITHUB_TOKEN
+        sync: false

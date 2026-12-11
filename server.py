@@ -21,13 +21,35 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, quote, unquote
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PUBLIC = os.path.join(ROOT, "public")
 DATA_FILE = os.environ.get("PULSE_DATA", os.path.join(ROOT, "data.json"))
 PORT = int(os.environ.get("PORT", "8080"))
 HOST = os.environ.get("HOST", "0.0.0.0")
+
+# Optional remote persistence for hosts with ephemeral disks (e.g.
+# Render's free tier, which wipes the filesystem whenever the service
+# spins down). When PULSE_GITHUB_SYNC="owner/repo[:file@branch]" and
+# PULSE_GITHUB_TOKEN are set, the database is loaded from that repo
+# file at startup and every save is pushed back (as a fresh orphan
+# commit, so history doesn't grow). Unset = purely local, as before.
+_gh_spec = os.environ.get("PULSE_GITHUB_SYNC", "").strip()
+GH_SYNC_REPO = ""
+GH_SYNC_FILE = "data.json"
+GH_SYNC_BRANCH = "main"
+if _gh_spec:
+    if "@" in _gh_spec:
+        _gh_spec, GH_SYNC_BRANCH = _gh_spec.rsplit("@", 1)
+    if ":" in _gh_spec:
+        GH_SYNC_REPO, GH_SYNC_FILE = _gh_spec.split(":", 1)
+    else:
+        GH_SYNC_REPO = _gh_spec
+GH_SYNC_TOKEN = os.environ.get("PULSE_GITHUB_TOKEN", "").strip()
+_gh_last_hash = None
+_gh_timer = None
+_gh_lock = threading.Lock()
 MAX_BODY = 8 * 1024 * 1024
 LOCK = threading.RLock()
 ONLINE = set()
@@ -383,11 +405,110 @@ def push_to_user(user_id, payload):
         threading.Thread(target=_send_push, args=(dict(sub, userId=user_id), payload), daemon=True).start()
 
 
+def _gh_enabled():
+    return bool(GH_SYNC_REPO and GH_SYNC_TOKEN)
+
+
+def _gh_api(method, path, payload=None):
+    headers = {
+        "Authorization": "Bearer " + GH_SYNC_TOKEN,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    data = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.github.com/repos/" + GH_SYNC_REPO + path,
+        data=data, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        body = resp.read().decode("utf-8")
+        return json.loads(body) if body else {}
+
+
+def _gh_fetch_db():
+    """Remote database dict, or None when the repo file doesn't exist yet."""
+    global _gh_last_hash
+    req = urllib.request.Request(
+        "https://api.github.com/repos/" + GH_SYNC_REPO
+        + "/contents/" + quote(GH_SYNC_FILE)
+        + "?ref=" + quote(GH_SYNC_BRANCH),
+        headers={
+            "Authorization": "Bearer " + GH_SYNC_TOKEN,
+            "Accept": "application/vnd.github.raw+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    _gh_last_hash = hashlib.sha256(raw).hexdigest()
+    return json.loads(raw.decode("utf-8"))
+
+
+def _gh_push_db(raw):
+    """Push raw database bytes as a single orphan commit (force-updated
+    branch tip, so the repo never accumulates history)."""
+    global _gh_last_hash
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest == _gh_last_hash:
+        return
+    blob = _gh_api("POST", "/git/blobs", {
+        "content": base64.b64encode(raw).decode("ascii"),
+        "encoding": "base64",
+    })
+    tree = _gh_api("POST", "/git/trees", {"tree": [{
+        "path": GH_SYNC_FILE, "mode": "100644",
+        "type": "blob", "sha": blob["sha"],
+    }]})
+    commit = _gh_api("POST", "/git/commits", {
+        "message": "pulse data sync", "tree": tree["sha"], "parents": [],
+    })
+    ref = "/git/refs/heads/" + quote(GH_SYNC_BRANCH)
+    try:
+        _gh_api("PATCH", ref, {"sha": commit["sha"], "force": True})
+    except urllib.error.HTTPError:
+        _gh_api("POST", "/git/refs", {
+            "ref": "refs/heads/" + GH_SYNC_BRANCH, "sha": commit["sha"],
+        })
+    _gh_last_hash = digest
+    print("Synced database to GitHub (%s, %d bytes)." % (GH_SYNC_REPO, len(raw)))
+
+
+def _gh_sync_now():
+    with _gh_lock:
+        try:
+            with open(DATA_FILE, "rb") as f:
+                raw = f.read()
+        except Exception:
+            return
+        try:
+            _gh_push_db(raw)
+        except Exception as exc:
+            print("Warning: GitHub data sync failed (%s); will retry on next save." % exc)
+
+
+def _schedule_gh_sync():
+    global _gh_timer
+    if not _gh_enabled():
+        return
+    if _gh_timer is not None:
+        _gh_timer.cancel()
+    _gh_timer = threading.Timer(0.75, _gh_sync_now)
+    _gh_timer.daemon = True
+    _gh_timer.start()
+
+
 def save_db():
     tmp = DATA_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(DB, f, ensure_ascii=False)
     os.replace(tmp, DATA_FILE)
+    _schedule_gh_sync()
 
 
 DEMO_USERNAMES = {"demo", "maya", "alex", "sam", "jordan", "priya"}
@@ -447,6 +568,19 @@ def load_db():
                     DB[key] = loaded[key]
         except Exception as exc:
             print("Warning: could not load data file (%s); starting fresh." % exc)
+    # Remote (GitHub-synced) database wins over the local cache when
+    # configured: on ephemeral hosts the local file may be stale.
+    if _gh_enabled():
+        try:
+            remote = _gh_fetch_db()
+        except Exception as exc:
+            remote = None
+            print("Warning: could not fetch remote data (%s); using local data." % exc)
+        if isinstance(remote, dict):
+            for key in DB:
+                if key in remote:
+                    DB[key] = remote[key]
+            print("Loaded database from GitHub sync (%s)." % GH_SYNC_REPO)
     _purge_demo_people()
     # backfill v1.1 fields on groups created before they existed
     _dirty = False
