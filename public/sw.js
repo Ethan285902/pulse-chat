@@ -1,6 +1,6 @@
 /* Pulse service worker: app-shell caching + offline fallback.
    Bump CACHE_VERSION when you change assets so phones pick up the update. */
-const CACHE_VERSION = "pulse-v12";
+const CACHE_VERSION = "pulse-v13";
 const SHELL = [
   "/",
   "/app",

@@ -28,6 +28,19 @@
   var ICON_CHECK = '<svg ' + SVG_ATTRS + '><path d="M20 6 9 17l-5-5"/></svg>';
   var ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>';
   var COARSE_POINTER = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+  // Track the *visible* viewport height (excludes the on-screen keyboard
+  // and collapsing Safari bars on phones) so the composer is never
+  // hidden behind the keyboard. CSS consumes it as --app-h.
+  function syncAppHeight() {
+    var vv = window.visualViewport;
+    if (!vv) return;
+    document.documentElement.style.setProperty("--app-h", vv.height + "px");
+    var box = document.getElementById("messages");
+    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 180) box.scrollTop = box.scrollHeight;
+  }
+  syncAppHeight();
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", syncAppHeight);
+  window.addEventListener("orientationchange", function () { setTimeout(syncAppHeight, 350); });
 
   var S = {
     mode: "local",            // "server" | "local"
@@ -1556,6 +1569,12 @@
     $("#replyText").textContent = msg.deleted ? "Message deleted" : (msg.text || (msg.attachments && msg.attachments.length ? "Attachment" : ""));
     $("#replyBar").hidden = false;
   }
+  // Once you're typing, the mic button gives its width to the text box
+  // (Send is right there anyway); it comes back when the box is empty.
+  function updateComposerButtons() {
+    var mic = $("#micBtn"), ta = $("#composerInput");
+    if (mic && ta) mic.hidden = !!(ta.value.trim() && !S.recording);
+  }
   // Inline editing in the composer: tap the pencil on your message (or
   // Edit in its menu), fix the typo, tap the ✓ / press Enter to save.
   // Works identically with mouse and touch — no modal, no hover needed.
@@ -1570,7 +1589,7 @@
     $("#editPreview").textContent = msg.text.length > 80 ? msg.text.slice(0, 80) + "…" : msg.text;
     $("#editBar").hidden = false;
     var ta = $("#composerInput");
-    ta.value = msg.text; autoGrow(ta); ta.focus();
+    ta.value = msg.text; autoGrow(ta); updateComposerButtons(); ta.focus();
     try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) {}
     var btn = $("#sendBtn");
     btn.innerHTML = ICON_CHECK; btn.title = "Save edit"; btn.setAttribute("aria-label", "Save edit");
@@ -1582,7 +1601,7 @@
     S.editingId = null;
     var bar = $("#editBar"); if (bar) bar.hidden = true;
     var ta = $("#composerInput");
-    if (ta) { ta.value = ""; autoGrow(ta); }
+    if (ta) { ta.value = ""; autoGrow(ta); updateComposerButtons(); }
     var btn = $("#sendBtn");
     if (btn) { btn.innerHTML = ICON_SEND; btn.title = "Send"; btn.setAttribute("aria-label", "Send"); }
   }
@@ -1654,7 +1673,7 @@
     if (!text.trim() && !S.pendingFiles.length) return;
     if (!S.pendingFiles.length && text.trim().charAt(0) === "/") {
       var transformed = slashCommand(text);
-      if (transformed === null) return;
+      if (transformed === null) { updateComposerButtons(); return; }
       text = transformed;
     }
     var btn = $("#sendBtn"); btn.disabled = true;
@@ -1662,7 +1681,7 @@
     var replyId = S.replyTo ? S.replyTo.id : null;
     apiSend(S.activeId, text, files, replyId).then(function (msg) {
       ta.value = ""; autoGrow(ta); hideMentionBox();
-      S.pendingFiles = []; renderAttachTray(); setReply(null);
+      S.pendingFiles = []; renderAttachTray(); setReply(null); updateComposerButtons();
       if (!S.messages.some(function (m) { return m.id === msg.id; })) {
         S.messages.push(msg); S.messages.sort(function (a, b) { return a.ts - b.ts; });
       }
@@ -2639,7 +2658,7 @@
     });
 
     var ta = $("#composerInput");
-    ta.addEventListener("input", function () { autoGrow(ta); maybeSendTyping(); updateMentionBox(ta); });
+    ta.addEventListener("input", function () { autoGrow(ta); maybeSendTyping(); updateMentionBox(ta); updateComposerButtons(); });
     ta.addEventListener("click", function () { updateMentionBox(ta); });
     ta.addEventListener("keydown", function (e) {
       if (mentionKeydown(e)) return;
