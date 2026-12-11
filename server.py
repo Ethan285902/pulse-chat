@@ -60,7 +60,7 @@ PALETTE = ["#6d28d9", "#0284c7", "#059669", "#d97706", "#db2777",
 
 DB = {"users": [], "conversations": [], "messages": [], "sessions": {}, "reads": {},
       "prefs": {}, "saved": {}, "pushSubs": {}, "vapid": {}, "emojis": [],
-      "contactRequests": [], "nicknames": {}}
+      "contactRequests": [], "nicknames": {}, "openAddUntil": 0}
 
 CALLS = {}  # callId -> {id, kind, callerId, calleeId, convId, state, createdAt} (in-memory only)
 
@@ -692,6 +692,20 @@ def self_user(u):
     view["contactCode"] = u.get("contactCode", "")
     view["nicknames"] = dict((DB.get("nicknames", {}) or {}).get(u["id"], {}) or {})
     return view
+
+
+# Owner-only timed "open adding" window: when active, the directory
+# and contact gates open for everyone; it auto-expires at openAddUntil.
+# The plaintext admin token is never stored in the repo — only its
+# SHA-256 hash (compare with hmac.compare_digest in the endpoint).
+_OPEN_ADD_ADMIN_HASH = "862a70e3026c8095eea3c58eb57eae2cb204dfebe3510fad4dd0f9bd942e6b19"
+
+
+def open_add_active():
+    try:
+        return now_ms() < int(DB.get("openAddUntil", 0) or 0)
+    except Exception:
+        return False
 
 
 def contact_ids_for(me_id):
@@ -1343,6 +1357,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"result": "failed: %s" % exc}); return True
             self.send_json(200, {"result": result}); return True
 
+        # ----- owner admin: timed open-adding window -----
+        if path == "/api/admin/open-add":
+            provided = self.headers.get("X-Pulse-Admin", "")
+            digest = hashlib.sha256(str(provided).encode("utf-8")).hexdigest() if provided else ""
+            if not provided or not hmac.compare_digest(digest, _OPEN_ADD_ADMIN_HASH):
+                self.send_json(401, {"error": "Admin token required."}); return True
+            if method == "GET":
+                self.send_json(200, {"active": open_add_active(),
+                                     "openAddUntil": int(DB.get("openAddUntil", 0) or 0),
+                                     "now": now_ms()}); return True
+            if method == "POST":
+                body, err = self.read_body()
+                if err: self.send_json(err[0], err[1]); return True
+                try:
+                    minutes = int(body.get("minutes", 5))
+                except Exception:
+                    minutes = 5
+                minutes = max(1, min(60, minutes))
+                DB["openAddUntil"] = now_ms() + minutes * 60000
+                save_db()
+                self.send_json(200, {"active": True, "minutes": minutes,
+                                     "openAddUntil": DB["openAddUntil"], "now": now_ms()}); return True
+            self.send_json(405, {"error": "Method not allowed."}); return True
+
         # ----- everything below needs a logged-in user -----
         me = self.require_auth(query)
         if not me:
@@ -1397,11 +1435,15 @@ class Handler(BaseHTTPRequestHandler):
             # Contacts only — Pulse has no public directory. You only
             # see people who accepted your code request (or pre-existing
             # DM partners), so strangers can't browse or add you.
+            # Exception: the owner's timed open-adding window (auto-expires).
             q = (query.get("q", [""])[0] or "").lower()
-            allowed = contact_ids_for(me["id"])
+            if open_add_active():
+                allowed = {u["id"] for u in DB["users"]}
+            else:
+                allowed = contact_ids_for(me["id"])
             users = []
             for u in DB["users"]:
-                if u["id"] not in allowed:
+                if u["id"] == me["id"] or u["id"] not in allowed:
                     continue
                 if q and q not in u["username"].lower() and q not in u["name"].lower():
                     continue
@@ -1896,7 +1938,7 @@ class Handler(BaseHTTPRequestHandler):
                     if len(member_ids) < 2:
                         self.send_json(400, {"error": "Pick at least one person."}); return True
                     _allowed = contact_ids_for(me["id"])
-                    if any(mid not in _allowed for mid in member_ids if mid != me["id"]):
+                    if not open_add_active() and any(mid not in _allowed for mid in member_ids if mid != me["id"]):
                         self.send_json(403, {"error": "You can only start chats with people who've accepted your contact request. Ask them for their Pulse code (New chat → Add by code) first."}); return True
                     c = {"id": uid("c"), "type": "group" if len(member_ids) > 2 else "dm",
                          "memberIds": member_ids, "name": str(body.get("name", "")).strip()[:60] or "Group chat",
@@ -1920,7 +1962,7 @@ class Handler(BaseHTTPRequestHandler):
                 other = find_user(user_id=other_id) if other_id else None
                 if not other or other["id"] == me["id"]:
                     self.send_json(400, {"error": "Pick a person to chat with."}); return True
-                if other["id"] not in contact_ids_for(me["id"]):
+                if not open_add_active() and other["id"] not in contact_ids_for(me["id"]):
                     self.send_json(403, {"error": "You can only chat with people who've accepted your contact request. Ask them for their Pulse code (New chat → Add by code) first."}); return True
                 for c in DB["conversations"]:
                     if c["type"] == "dm" and set(c["memberIds"]) == {me["id"], other["id"]}:
@@ -2005,7 +2047,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": "Pick a person to add."}); return True
             if target["id"] in conv["memberIds"]:
                 self.send_json(400, {"error": "They're already in this chat."}); return True
-            if target["id"] not in contact_ids_for(me["id"]):
+            if not open_add_active() and target["id"] not in contact_ids_for(me["id"]):
                 self.send_json(403, {"error": "Only your approved contacts can be added. Ask them for their Pulse code first — or share this group's invite link."}); return True
             conv["memberIds"].append(target["id"])
             if conv["type"] == "dm":
