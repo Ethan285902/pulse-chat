@@ -1,0 +1,22 @@
+# Pulse server as a systemd service (native install, no Docker).
+# Installed by scripts/setup-oracle.sh, which rewrites the paths for
+# the machine it runs on. Manual install: copy to /etc/systemd/system/,
+# adjust User/WorkingDirectory/Environment, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now pulse
+[Unit]
+Description=Pulse Chat server
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/pulse-chat
+Environment=HOST=127.0.0.1
+Environment=PORT=8080
+Environment=PULSE_DATA=/home/ubuntu/pulse-data/data.json
+ExecStart=/usr/bin/python3 /home/ubuntu/pulse-chat/server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

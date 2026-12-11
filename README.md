@@ -69,27 +69,33 @@ Installed, Pulse opens full-screen like a native app, stays signed in, and its s
 
 ## Desktop apps (actual Mac/Windows installers)
 
-Pulse also ships as a real desktop app: `desktop_app.py` embeds the server
-and opens it in its own native window (Qt WebEngine's bundled Chromium on
-Windows, pywebview/WKWebView on macOS) — no browser needed, no Edge/Chrome
-tab, chats stored locally per computer. The Windows build bundles
-everything it needs (Python + Chromium + MSVC runtime DLLs), so it works
-on a stock laptop with nothing else installed; the download is large
-(~300 MB) because of that.
+Pulse also ships as a real desktop app in its own native window — no
+browser needed, no Edge/Chrome tab.
 
-- **Build it yourself:** `pip install -r requirements-desktop.txt && python3 build_desktop.py`
-  → macOS `dist/Pulse.app`, Windows `dist/Pulse.exe`, Linux `dist/Pulse`.
+- **Mac (native Xcode/Swift app, v1.3.0+):** `macos/PulseMac.xcodeproj`
+  is a SwiftUI + WKWebView app (242 KB download). Point it at your
+  always-on hosted server (gear button) to chat with anyone anywhere,
+  or leave it blank and it runs the bundled server on that Mac only.
+  Build with `./scripts/build-mac-xcode.sh`. See `macos/README.md`.
+- **Windows/Linux (Python builds, v1.2.0):** `desktop_app.py` embeds
+  the server and opens it natively (Qt WebEngine on Windows,
+  pywebview on macOS/Linux). The Windows build bundles everything it
+  needs (Python + Chromium + MSVC runtime DLLs) — hence the large
+  (~480 MB) download. Build with
+  `pip install -r requirements-desktop.txt && python3 build_desktop.py`.
 - **Or let GitHub build it:** the *Build desktop apps* workflow
   (`.github/workflows/build-desktop.yml`) runs for free on GitHub runners —
   trigger it from the repo's **Actions** tab, or push a tag like `v1.0.0` to
   publish a Release with `Pulse-macOS.zip` and `Pulse.exe` attached.
 - Builds are **unsigned**: macOS may require right-click → Open the first
   time (Gatekeeper), and Windows SmartScreen → *More info → Run anyway*.
-- **Auto-update:** the desktop apps check GitHub Releases on launch (and
-  every 6 hours while running). When a new version exists they download it
-  in the background and show an *Install & restart* banner — one click swaps
-  the app in place and relaunches, keeping all your chats. No re-downloading
-  from GitHub. (Set `PULSE_NO_UPDATE=1` to disable.) Web/PWA installs update
+- **Auto-update:** the Python desktop apps check GitHub Releases on
+  launch (and every 6 hours while running), download in the background
+  and show an *Install & restart* banner — one click swaps the app in
+  place and relaunches, keeping all your chats. The native Mac app
+  checks too and offers the download (manual replace for now).
+  (Set `PULSE_NO_UPDATE=1` to disable checks in the Python builds.)
+  Web/PWA installs update
   automatically through the service worker. To ship an update: bump
   `APP_VERSION` in `desktop_app.py`, `appVersion` in `windows-launcher/main.go`
   and `runtimeVersion` there, rebuild, and publish a new Release with both

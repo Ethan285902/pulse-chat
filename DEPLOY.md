@@ -214,18 +214,34 @@ docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml logs -f    # watch Caddy get the HTTPS cert
 ```
 
+**Simpler native alternative (no Docker):** copy the repo up the same
+way (exclude `data.json`), SSH in, and run the one-command installer —
+it installs Python + Caddy, runs Pulse under systemd on
+127.0.0.1:8080 with data in `~/pulse-data/data.json`, and puts
+automatic HTTPS in front:
+
+```bash
+cd ~/pulse-chat && ./scripts/setup-oracle.sh pulsechat123.duckdns.org
+```
+
 ### Step F — Check it works, then make it yours
 
 1. Open `https://pulsechat123.duckdns.org` — the landing page should
    load with a valid padlock. Go to `/app`, tap **Create account**, and
    register your own account first before sharing the link.
-2. **Backups:** all data is `/data/data.json` inside the `pulse-data`
+2. **Mac app (v1.3.0+):** download `Pulse-macOS.zip` from the GitHub
+   release, open it, then click the **gear button** → server
+   `https://pulsechat123.duckdns.org` → **Save**. From then on the app
+   talks to this always-on server — your Mac being off or asleep no
+   longer matters, and friends just do the same two steps. (Leave the
+   field empty for the built-in on-this-Mac-only server instead.)
+3. **Backups:** all data is `/data/data.json` inside the `pulse-data`
    Docker volume. Copy it out any time, e.g.
    `docker compose -f docker-compose.prod.yml exec pulse cp /data/data.json /data/backup.json`
    then fetch it with `scp`. **Updates:** copy new files up and
    re-run the `docker compose ... up -d --build` command — the volume
    (and your data) persists.
-3. **Keep it free forever:** never upgrade; keep A1 at ≤ 2 OCPU/12 GB;
+4. **Keep it free forever:** never upgrade; keep A1 at ≤ 2 OCPU/12 GB;
    glance at Billing occasionally to confirm $0; log into the Oracle
    console every few weeks so the account isn't treated as idle. If
    the instance is ever reclaimed, recreate the same Always Free
